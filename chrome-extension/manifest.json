@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "SMC Tab Volume",
+  "version": "1.2.0",
+  "description": "Lets the SMC-Mixer bridge set the volume of individual Chrome tabs.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "tabCapture", "offscreen", "scripting", "webNavigation", "alarms", "activeTab", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "SMC Tab Volume\nClick to switch this tab to capture mode (for sound the mixer can't reach)" },
+  "commands": {
+    "toggle-capture": {
+      "suggested_key": { "default": "Alt+Shift+V" },
+      "description": "Switch this tab to capture mode and back"
+    }
+  },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["page.js"], "world": "MAIN", "run_at": "document_start", "all_frames": true, "match_about_blank": true },
+    { "matches": ["<all_urls>"], "js": ["relay.js"], "run_at": "document_start", "all_frames": true, "match_about_blank": true }
+  ]
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMC Launcher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">SMC Launcher<small>M-VAVE SMC-Mixer</small></div>
+    <nav class="nav" aria-label="Sections">
+      <button type="button" data-view="mapping" aria-current="true">Mapping</button>
+      <button type="button" data-view="config" aria-current="false">Config file</button>
+      <button type="button" data-view="connection" aria-current="false">Connection</button>
+    </nav>
+    <div class="foot">Mackie Control mode<br>Bridge reloads saves in about 1 s</div>
+  </aside>
+
+  <main class="main">
+    <div class="bar">
+      <h1 id="viewTitle">Mapping</h1>
+      <span class="pill" id="status" data-s="busy"><i></i><span id="statusText">Starting</span></span>
+      <span class="dirty" id="dirty" hidden>Not saved yet</span>
+      <div class="seg" id="connMode" role="radiogroup" aria-label="Mixer connection">
+        <button type="button" role="radio" data-mode="auto" aria-checked="true" title="USB when the cable is in, otherwise Bluetooth">Auto</button>
+        <button type="button" role="radio" data-mode="usb" aria-checked="false" title="USB only. Volumes reset 2 s after the cable comes out">USB</button>
+        <button type="button" role="radio" data-mode="bluetooth" aria-checked="false" title="Bluetooth only, even with the cable in">Bluetooth</button>
+      </div>
+      <span class="pill outp" id="outPill" hidden><span class="outp-k">Output</span><span id="outText"></span></span>
+      <span class="batt" id="batt" hidden><span class="batt-body" aria-hidden="true"><i id="battFill"></i></span><span id="battText"></span></span>
+      <span class="spacer"></span>
+      <button class="btn" type="button" id="btnResetVol" title="Put every app and Chrome tab back to 100% and unmuted, unmute the speakers. Master level stays where it is">Reset volumes</button>
+      <button class="btn" type="button" id="btnRestartTop" title="Restart the bridge behind the Launcher, then reload this page">Restart</button>
+      <button class="btn" type="button" id="btnAuto" aria-pressed="true" title="Save every change straight away, like Keychron Launcher">Auto-save</button>
+      <button class="btn" type="button" id="btnLoad" title="Re-read smc_config.toml">Reload</button>
+      <button class="btn primary" type="button" id="btnSave" title="Ctrl+S">Save</button>
+    </div>
+
+    <!-- mapping -->
+    <section class="view" id="view-mapping">
+      <div class="banner" id="banner" hidden></div>
+      <div class="stage"><div class="device" id="device" role="group" aria-label="SMC-Mixer controls"></div></div>
+      <p class="quickref"><span><b>Fader</b> sets the volume 0 to 100%</span><span><b>Knob</b> nudges it up or down; the next fader move snaps back</span><span><b>M</b> mutes what the strip controls</span><span><b>Select</b> picks a Chrome tab (lit while waiting)</span><span><b>Two strips on one tab or app</b> share one volume</span></p>
+      <div class="editor" id="editor"></div>
+      <div class="card">
+        <h2>Your monitors</h2>
+        <p class="hint">Numbered in your own order (the [monitors] order list in smc_config.toml), not Windows' display numbers. Each screen lists the faders aimed at it and what is playing there right now.</p>
+        <div class="monmap" data-monmap></div>
+      </div>
+    </section>
+
+    <!-- config -->
+    <section class="view" id="view-config" hidden>
+      <div class="fieldrow">
+        <button class="btn" type="button" id="btnCopy">Copy TOML</button>
+        <button class="btn" type="button" id="btnDownload">Download file</button>
+        <button class="btn" type="button" id="btnReset">Reset to default layout</button>
+        <span class="hint" id="resetConfirm" hidden>Replaces every mapping in this page. <button class="btn" type="button" id="btnResetYes">Reset</button> <button class="btn" type="button" id="btnResetNo">Cancel</button></span>
+      </div>
+      <pre class="toml" id="toml"></pre>
+    </section>
+
+    <!-- connection -->
+    <section class="view" id="view-connection" hidden>
+      <div class="card">
+        <h2>Bridge</h2>
+        <p class="hint">The bridge serves this page from your laptop, so changes save straight to its config file and live levels stream in as you move the mixer. It only answers this computer.</p>
+        <dl class="dl">
+          <dt>Status</dt><dd id="connStatus">Checking</dd>
+          <dt>Address</dt><dd id="connAddr"></dd>
+          <dt>Config file</dt><dd id="connPath">–</dd>
+          <dt>Last loaded</dt><dd id="connLoaded">Never</dd>
+          <dt>Last saved</dt><dd id="connSaved">Never</dd>
+        </dl>
+        <div class="fieldrow"><button class="btn" type="button" id="btnRestart">Restart bridge</button><button class="btn" type="button" id="btnLog">Show recent log</button></div>
+        <pre class="toml" id="logBox" hidden></pre>
+        <label class="field"><span>MIDI port name contains</span><input type="text" class="mono" id="portMatch"></label>
+        <p class="hint">The bridge opens the first MIDI input whose name contains this text. Leave it as SMC-Mixer unless you rename the device.</p>
+      </div>
+      <div class="card">
+        <h2>Chrome tabs</h2>
+        <p class="hint" id="chromeNote">Shows here once the page is connected to your PC.</p>
+        <div class="tblwrap"><table class="livetbl" id="tabTbl" hidden><thead><tr><th>Tab</th><th>Monitor</th><th>Volume</th><th>How</th></tr></thead><tbody></tbody></table></div>
+      </div>
+      <div class="card">
+        <h2>What the bridge sees</h2>
+        <p class="hint" id="liveNote">Live data appears here once the page is connected to your PC.</p>
+        <div class="monmap" data-monmap></div>
+        <div class="tblwrap"><table class="livetbl" id="monTbl" hidden><thead><tr><th>Monitor</th><th>Resolution</th><th>Position</th><th>Playing here</th></tr></thead><tbody></tbody></table></div>
+        <div class="tblwrap"><table class="livetbl" id="sesTbl" hidden><thead><tr><th>App with audio</th><th>State</th><th>Level in Windows</th><th>Window on</th></tr></thead><tbody></tbody></table></div>
+        <div class="tblwrap"><table class="livetbl" id="devTbl" hidden><thead><tr><th>Output device</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

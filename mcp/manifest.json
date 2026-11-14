@@ -1,0 +1,35 @@
+{
+  "manifest_version": "0.3",
+  "name": "smc-mixer",
+  "display_name": "SMC Mixer",
+  "version": "0.1.0",
+  "description": "See and change your M-VAVE SMC-Mixer setup from chat: strip targets (apps, monitors, Chrome tabs, devices), button actions, live volumes, tab picking, bridge log and restart. Talks to the local bridge at 127.0.0.1:47910.",
+  "author": { "name": "Martin Gomez" },
+  "server": {
+    "type": "python",
+    "entry_point": "smc_server.py",
+    "mcp_config": {
+      "command": "__REPO__\\mcp\\.venv\\Scripts\\python.exe",
+      "args": ["__REPO__\\mcp\\smc_server.py"],
+      "env": { "PYTHONIOENCODING": "utf-8" }
+    }
+  },
+  "tools": [
+    {"name": "smc_status", "description": "What every strip controls right now, volumes, playing tabs, monitors"},
+    {"name": "smc_get_config", "description": "The full mapping file"},
+    {"name": "smc_set_strip", "description": "Point fader + knob N at an app, monitor, tab, device or master"},
+    {"name": "smc_set_control", "description": "Assign or clear any button, knob or fader"},
+    {"name": "smc_replace_config", "description": "Replace the whole mapping (validated)"},
+    {"name": "smc_set_volume", "description": "Set a strip's volume now"},
+    {"name": "smc_pick_tab", "description": "Give a strip a Chrome tab by title, id, or wait for a click"},
+    {"name": "smc_light", "description": "Claude status light: waiting (blink), done (solid), off"},
+    {"name": "smc_next_output", "description": "Switch to the next audio output device"},
+    {"name": "smc_log", "description": "Recent bridge log lines"},
+    {"name": "smc_restart_bridge", "description": "Restart the bridge after code changes"},
+    {"name": "smc_start_bridge", "description": "Start the bridge if it isn't running"},
+    {"name": "smc_reload_extension", "description": "Reload the Chrome extension after edits"},
+    {"name": "smc_project_info", "description": "Where the code and UI files live"}
+  ],
+  "keywords": ["midi", "mixer", "volume", "smc-mixer"],
+  "license": "MIT"
+}

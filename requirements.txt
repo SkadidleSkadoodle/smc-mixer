@@ -1,0 +1,15 @@
+# bridge (Python 3.12 on Windows; python-rtmidi has no 3.13 wheel yet)
+mido
+python-rtmidi
+pycaw
+comtypes
+psutil
+pynput
+websockets>=13
+winrt-runtime
+winrt-Windows.Media.Control
+winrt-Windows.Foundation
+winrt-Windows.Foundation.Collections
+winrt-Windows.Devices.Midi
+winrt-Windows.Devices.Enumeration
+winrt-Windows.Storage.Streams

@@ -1,0 +1,68 @@
+# SMC-Mixer mapping. Edited by SMC Launcher / Claude; the bridge reloads it within a second of saving.
+# Control names: python smc_bridge.py --learn (stop the bridge first).
+# targets: "master", "mic", "focused", "monitor:N", "device:<name part>", "window:<title part>", "tab", "strip:N", or "App.exe"
+# strips: fader N sets the volume 0-100%, knob N nudges it by step per click; moving the fader snaps back to it
+# "tab" strips control the Chrome tab picked with their Select button
+
+[device]
+connection = "auto"
+port_match = "SMC-Mixer"
+
+[strips]
+strip1 = { target = "master", step = 0.01, curve = 1 }
+strip2 = { target = "monitor:1", step = 0.01, curve = 1.5 }
+strip3 = { target = "monitor:2", step = 0.01, curve = 1.5 }
+strip4 = { target = "monitor:3", step = 0.01, curve = 1.5 }
+strip5 = { target = "tab", step = 0.01, curve = 1.5 }
+strip6 = { target = "tab", step = 0.01, curve = 1.5 }
+strip7 = { target = "tab", step = 0.01, curve = 1.5 }
+strip8 = { target = "Spotify.exe", step = 0.01, curve = 2 }
+
+[faders]
+
+[knobs]
+
+[buttons]
+bank_left = { action = "keys", keys = "ctrl+win+left" }
+bank_right = { action = "keys", keys = "ctrl+win+right" }
+down = { action = "brightness", step = -10 }
+forward = { action = "media", key = "next", app = "Spotify.exe" }
+mute1 = { action = "mute", target = "strip:1" }
+mute2 = { action = "mute", target = "strip:2" }
+mute3 = { action = "mute", target = "strip:3" }
+mute4 = { action = "mute", target = "strip:4" }
+mute5 = { action = "mute", target = "strip:5" }
+mute6 = { action = "mute", target = "strip:6" }
+mute7 = { action = "mute", target = "strip:7" }
+mute8 = { action = "mute", target = "strip:8" }
+play = { action = "media", key = "play_pause" }
+rec1 = { action = "pause", strip = 1 }
+rec2 = { action = "pause", strip = 2 }
+rec3 = { action = "pause", strip = 3 }
+rec4 = { action = "pause", strip = 4 }
+rec5 = { action = "pause", strip = 5 }
+rec6 = { action = "pause", strip = 6 }
+rec7 = { action = "pause", strip = 7 }
+rec8 = { action = "pause", strip = 8 }
+record = { action = "media", key = "play_pause", app = "Spotify.exe" }
+rewind = { action = "media", key = "previous", app = "Spotify.exe" }
+select1 = { action = "output_cycle" }
+select2 = { action = "pick_tab", strip = 2 }
+select3 = { action = "pick_tab", strip = 3 }
+select4 = { action = "pick_tab", strip = 4 }
+select5 = { action = "pick_tab", strip = 5 }
+select6 = { action = "pick_tab", strip = 6 }
+select7 = { action = "pick_tab", strip = 7 }
+select8 = { action = "status_light" }
+solo1 = { action = "solo", strip = 1 }
+solo2 = { action = "solo", strip = 2 }
+solo3 = { action = "solo", strip = 3 }
+solo4 = { action = "solo", strip = 4 }
+solo5 = { action = "solo", strip = 5 }
+solo6 = { action = "solo", strip = 6 }
+solo7 = { action = "solo", strip = 7 }
+solo8 = { action = "solo", strip = 8 }
+up = { action = "brightness", step = 10 }
+
+# [monitors]
+# order = ["2560x1440", "3440x1440", "1920x1080"]   # your monitors 1, 2, 3 by resolution (or "DISPLAYn"); default is left to right

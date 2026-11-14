@@ -1,0 +1,26 @@
+# live/runtime files written by the bridge
+smc_state.json
+smc_status.json
+*.log
+*.tmp
+*.test
+*.bak
+patch_*.py
+probe.py
+__pycache__/
+*.pyc
+
+# MCP server build output and venv
+mcp/.venv/
+mcp/*.mcpb
+smc_crash.log
+tools/claude_debug_relaunch.ps1
+tools/relaunch.log
+battery_log.csv
+battery_log_raw_*.csv
+backups/
+
+# personal, per machine
+smc_config.toml
+CLAUDE.local.md
+mcp/build/

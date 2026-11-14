@@ -1,0 +1,1 @@
+{ "name": "smc-status-light", "version": "0.1.0", "description": "Lights the SMC-Mixer status button: blinks while Claude waits on you, solid when a response is done." }
