@@ -151,7 +151,7 @@ function serialize(cfg) {
     "", "[device]", `connection = ${tomlStr(cfg.device?.connection || "auto")}`, `port_match = ${tomlStr(cfg.device?.port_match || "SMC-Mixer")}`];
   for (const k of Object.keys(cfg.device || {}).sort()) if (!["connection", "port_match"].includes(k) && cfg.device[k] != null) L.push(`${k} = ${tomlVal(cfg.device[k])}`);
   L.push("", "[strips]");
-  for (let n = 1; n <= 8; n++) { const s = cfg.strips?.[`strip${n}`]; if (s && s.target) L.push(`strip${n} = ${inline({ target: s.target, step: s.step ?? 0.01, curve: s.curve ?? 2 })}`); }
+  for (let n = 1; n <= 8; n++) { const s = cfg.strips?.[`strip${n}`]; if (s && s.target) L.push(`strip${n} = ${inline({ target: s.target, step: s.step ?? 0.01, curve: s.curve ?? 2, knob: s.knob })}`); }
   for (const sec of ["faders", "knobs", "buttons"]) {
     L.push("", `[${sec}]`);
     const s = cfg[sec] || {};
@@ -264,6 +264,7 @@ function legendBase(id) {
   const sn = stripN(id), st = getStrip(sn);
   if (st) {
     if (id.startsWith("fader")) return stripName(sn);
+    if (st.knob?.action === "brightness") return `Brightness ±${st.knob.step ?? 2}%`;
     return `±${Math.round((st.step ?? 0.01) * 100)}%`;
   }
   const a = get(id); if (!a) return "";
@@ -340,6 +341,12 @@ function renderBrightness() {
     : `<span class="bri-none">${live ? "no DDC" : ""}</span>`;
   if (box.innerHTML !== html) box.innerHTML = html;
 }
+// strips whose knob is a brightness knob (strip.knob = {action:"brightness"}): monitor number and its live brightness
+function knobBrightness(n) {
+  const st = getStrip(n); if (st?.knob?.action !== "brightness") return null;
+  const mon = st.knob.monitors?.[0] ?? +(/^monitor:(\d+)$/i.exec(st.target || "")?.[1] || 0);
+  return mon ? { mon, pct: live?.brightness?.[String(mon)] ?? null } : null;
+}
 // live levels on the render: knob pointer = strip base, fader cap = fader position, sub line = output level and who it hits
 function renderLiveDevice() {
   for (let n = 1; n <= 8; n++) {
@@ -351,12 +358,16 @@ function renderLiveDevice() {
     // the cap sits where the physical fader is; until it moves after a bridge restart, it shows the volume instead
     const capAt = fad != null ? fad : 0;
     const kv = dev.querySelector(`[data-kval="${n}"]`);
-    if (kv) {
+    const bk = knobBrightness(n);
+    if (bk) {
+      if (kv) { kv.textContent = bk.pct != null ? bk.pct + "%" : ""; kv.classList.remove("off"); kv.title = `Monitor ${bk.mon} brightness`; }
+      knob.style.setProperty("--rot", (181 + (bk.pct ?? 0) / 100 * 358) + "deg");
+    } else if (kv) {
       kv.textContent = getStrip(n) && vol != null ? pct(vol) : "";
       kv.classList.toggle("off", fad != null && vol != null && Math.abs(faderVol(fad, n) - vol) > 0.005);
       kv.title = kv.classList.contains("off") ? "Volume (knob has moved it away from the fader)" : "Volume";
     }
-    knob.style.setProperty("--rot", (181 + (vol ?? 0) * 358) + "deg");
+    if (!bk) knob.style.setProperty("--rot", (181 + (vol ?? 0) * 358) + "deg");
     cap.style.setProperty("--pos", (capAt * 90) + "%");
     if (fp) {
       fp.textContent = pct(fad != null ? faderVol(fad, n) : 0);

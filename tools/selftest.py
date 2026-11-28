@@ -46,6 +46,7 @@ class FakeLink:
     def link(self, cid, exe, tabs):
         self.conns[cid] = {"exe": exe, "name": cid.title(), "got_state": True, "windows": []}
         self.tabs = {f"{cid}:{i}": {"id": f"{cid}:{i}", "raw": i, "url": u, "title": u, "conn": cid, "window": f"{cid}:w"} for i, u in tabs}
+RealLink = B.ChromeLink
 B.ChromeLink = FakeLink
 
 class Vol:
@@ -164,6 +165,66 @@ b.last_status = None; b.write_status()
 row = next(s for s in b.status_snapshot["sessions"] if s["exe"] == "chrome.exe")
 check("status shows an app's Windows level and the outputs where it's silent",
       row["volume"] == 1.0 and row["active"] and row["silent_on"] == ["Monitor"], str(row))
+
+# ---- 10. two browser windows whose active tabs have the same title land on the right monitors ----
+B.screens.windows = [("Sportsnet - Game - Google Chrome", "chrome.exe", 2), ("Sportsnet - Game - Google Chrome", "chrome.exe", 3)]
+B.screens.rects = [(0, 0, 3440, 1392), (388, -1440, 2867, 1152)]
+rl = object.__new__(RealLink)
+tab = lambda i: [{"id": i, "active": True, "title": "Sportsnet - Game"}]
+rl.windows = [{"id": "chrome:A", "exe": "chrome.exe", "left": 390, "top": -1438, "width": 2865, "height": 1150, "tabs": tab(1)},
+              {"id": "chrome:B", "exe": "chrome.exe", "left": 0, "top": 0, "width": 3440, "height": 1392, "tabs": tab(2)}]
+wm = rl.window_monitors()
+check("same-title windows are told apart by position", wm.get("chrome:A", (0,))[0] == 3 and wm.get("chrome:B", (0,))[0] == 2, str(wm))
+# real numbers from Nov 23 2026: Chrome's bounds are the bridge's x 0.8, plus a third window with another title
+B.screens.windows = [("X - Google Chrome", "chrome.exe", 1), ("Sportsnet - Game - Google Chrome", "chrome.exe", 2),
+                     ("Sportsnet - Game - Google Chrome", "chrome.exe", 3)]
+B.screens.rects = [(-2569, -9, 2152, 1352), (0, 0, 3440, 1439), (388, -1440, 2867, 1200)]
+rl.windows = [{"id": "chrome:X", "exe": "chrome.exe", "left": -1714, "top": -7, "width": 1722, "height": 1082,
+               "tabs": [{"id": 9, "active": True, "title": "X"}]},
+              {"id": "chrome:A", "exe": "chrome.exe", "left": 310, "top": -960, "width": 2294, "height": 960, "tabs": tab(1)},
+              {"id": "chrome:B", "exe": "chrome.exe", "left": 0, "top": 0, "width": 2752, "height": 1152, "tabs": tab(2)}]
+wm = rl.window_monitors()
+check("same-title windows placed right when Chrome's coordinates are scaled",
+      wm.get("chrome:A", (0,))[0] == 3 and wm.get("chrome:B", (0,))[0] == 2 and wm.get("chrome:X", (0,))[0] == 1, str(wm))
+rl.windows = [rl.windows[2], rl.windows[1]]          # order the extension lists them in must not matter
+wm = rl.window_monitors()
+check("same-title placement doesn't depend on window order", wm.get("chrome:A", (0,))[0] == 3 and wm.get("chrome:B", (0,))[0] == 2, str(wm))
+rl.windows = [{"id": "chrome:C", "exe": "chrome.exe", "tabs": tab(3)}]
+check("window without bounds still matches by title", rl.window_monitors().get("chrome:C", (0,))[0] == 2)
+B.screens.windows, B.screens.rects = [], []
+
+# ---- Bluetooth MIDI open: one at a time, timed-out opens cancelled (Nov 28 2026) ----
+import asyncio, threading, smc_ble
+bl_loop = asyncio.new_event_loop()
+threading.Thread(target=bl_loop.run_forever, daemon=True).start()
+bl = smc_ble.BleLink(bl_loop)
+bl.TIMEOUT, bl.want, bl.info = 0.3, True, {"connected": True}
+async def hang_forever(): await asyncio.sleep(3600)
+bl._open_async = hang_forever
+bl._open()
+time.sleep(0.1)
+check("timed-out Bluetooth open is cancelled, not left running", bl._pending.is_set() and bl._clear(time.time()), "")
+async def wont_cancel():
+    while True:
+        try: await asyncio.sleep(3600)
+        except asyncio.CancelledError: pass
+bl._open_async = wont_cancel
+bl._open()
+check("no new Bluetooth open while the last one is still running", not bl._clear(time.time()))
+check("a stuck open is given up on after STUCK s", bl._clear(time.time() + bl.STUCK + 1))
+check("failed opens are counted", bl.fails == 2, str(bl.fails))
+class ClosedOut:
+    def send_buffer(self, b): raise OSError(None, "The object has been closed.", None, smc_ble.RO_E_CLOSED)
+    def close(self): pass
+class FakeIn:
+    def add_message_received(self, f): return 1
+    def remove_message_received(self, t): pass
+    def close(self): pass
+if smc_ble.HAVE_MIDI:
+    bp = smc_ble.BlePort("t", FakeIn(), ClosedOut())
+    try: bp.send(B.mido.Message("note_on", note=1, velocity=0))
+    except OSError: pass
+    check("port closed by Windows is marked dead so it gets reopened", bp.closed)
 
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
 sys.stdout.flush()

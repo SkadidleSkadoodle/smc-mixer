@@ -84,6 +84,8 @@ try:
 except Exception as e:                       # packages not installed: USB only
     HAVE_MIDI, MISSING = False, f"Bluetooth MIDI needs winrt-Windows.Devices.Midi and winrt-Windows.Devices.Enumeration ({e})"
 
+RO_E_CLOSED = -2147483629                    # "The object has been closed."
+
 class BlePort:
     """A Bluetooth MIDI connection shaped like a mido input + output: name, iter_pending, send, close."""
     def __init__(self, name, inp, out):
@@ -108,7 +110,15 @@ class BlePort:
         if self.closed: return
         w = DataWriter()
         w.write_bytes(bytes(msg.bytes()))
-        self._out.send_buffer(w.detach_buffer())
+        try:
+            self._out.send_buffer(w.detach_buffer())
+        except OSError as e:
+            # RO_E_CLOSED: Windows closed the port under us (link dropped, PC slept). Mark it dead so BleLink
+            # reopens right away instead of keeping a dead port while Windows still reports the mixer connected.
+            if getattr(e, "winerror", None) == RO_E_CLOSED:
+                log.info("Bluetooth MIDI port was closed by Windows, reopening")
+                self.close()
+            raise
 
     def close(self):
         if self.closed: return
@@ -126,14 +136,22 @@ async def _find(selector, match):
 
 class BleLink:
     """Keeps a Bluetooth MIDI connection to the mixer while it's wanted (USB unplugged).
-    Driven from the bridge's main thread once a second; opening runs on a helper thread."""
-    RETRY, GRACE, LOST = 8.0, 12.0, 4.0
+    Driven from the bridge's main thread once a second; opening runs on a helper thread.
+
+    Only one open is ever in flight. Before Nov 28 2026 a timed-out open was left running and a new one started
+    8 s later, so while the mixer was off or the link was wedged, unfinished WinRT opens piled up (one every
+    28 s, for hours). Now a timed-out open is cancelled, and no new one starts until it has really finished
+    (STUCK s at most, then it is abandoned with a log line)."""
+    RETRY, GRACE, LOST, TIMEOUT, STUCK, REPORT = 8.0, 12.0, 4.0, 20.0, 120.0, 600.0
 
     def __init__(self, loop):
         self.loop, self.port, self.want, self.busy = loop, None, False, False
         self.next_try, self.info, self.info_t, self.lost_since, self.match = 0.0, None, 0.0, None, "SMC-Mixer"
         self.note = MISSING
         self._fail = None                    # last open error that was logged
+        self._pending, self._pending_t = None, 0.0   # the open still running in Windows, and since when
+        self.step = ""                       # which WinRT call the current open is waiting on
+        self.fails, self._report_t = 0, 0.0  # failed opens in a row; last time that was summarised
 
     def possible(self):
         return HAVE_MIDI and bool(self.info)
@@ -163,37 +181,77 @@ class BleLink:
                     self.next_try = now + self.RETRY
             else:
                 self.lost_since = None
-        elif want and HAVE_MIDI and self.info and not self.busy and now >= self.next_try:
+        elif want and HAVE_MIDI and self.info and not self.busy and now >= self.next_try and self._clear(now):
             self.busy = True
             threading.Thread(target=self._open, daemon=True, name="ble-open").start()
 
+    def _clear(self, now):
+        """True when no earlier open is still running inside Windows."""
+        p = self._pending                    # threading.Event, set when the open coroutine has really ended
+        if p is None or p.is_set():
+            self._pending = None
+            return True
+        if now - self._pending_t < self.STUCK: return False
+        log.warning("Bluetooth MIDI open stuck in Windows for %.0f s (at %s) and won't cancel; starting a new one",
+                    now - self._pending_t, self.step or "?")
+        self._pending = None
+        return True
+
     def _open(self):
-        fut = asyncio.run_coroutine_threadsafe(self._open_async(), self.loop)
+        # The future run_coroutine_threadsafe returns counts as done as soon as it's cancelled, even while the
+        # coroutine is still waiting in Windows, so "still running" is tracked by the coroutine itself.
+        ended = threading.Event()
+        async def tracked():
+            try: return await self._open_async()
+            finally: ended.set()
+        self._pending, self._pending_t = ended, time.time()
+        fut = asyncio.run_coroutine_threadsafe(tracked(), self.loop)
         try:
-            port = fut.result(20)
-            if port and self.want and not self.port: self.port = port
+            port = fut.result(self.TIMEOUT)
+            if port and self.want and not self.port:
+                self.port = port
+                if self.fails: log.info("Bluetooth MIDI open worked after %d failed tries", self.fails)
+                self.fails = 0
             elif port: port.close()
             self._fail = None
         except Exception as e:
-            # If Windows finishes opening after we stopped waiting, close that port instead of leaking it open.
+            self.fails += 1
+            # Stop waiting in Windows too (cancels the WinRT call); if Windows finishes opening anyway,
+            # close that port instead of leaking it open.
+            fut.cancel()
             fut.add_done_callback(lambda f: f.cancelled() or f.exception() or (f.result() and f.result().close()))
-            # The mixer being off or out of range fails the same way every 28 s for hours: say it once.
+            # The mixer being off or out of range fails the same way every 28 s for hours: say it once, then
+            # sum it up every REPORT s so a wedged link can be told apart from a mixer that's switched off.
+            now, conn = time.time(), bool(self.info and self.info.get("connected"))
             if repr(e) != self._fail:
-                self._fail = repr(e)
-                log.info("Bluetooth MIDI open failed: %r (retrying quietly until it works)", e)
+                self._fail, self._report_t = repr(e), now
+                log.info("Bluetooth MIDI open failed: %r at %s, Windows says connected=%s (retrying quietly until it works)",
+                         e, self.step or "?", conn)
+            elif now - self._report_t > self.REPORT:
+                self._report_t = now
+                log.info("Bluetooth MIDI still not open after %d tries (last %r at %s, Windows says connected=%s)",
+                         self.fails, e, self.step or "?", conn)
         finally:
             self.next_try, self.busy = time.time() + self.RETRY, False
 
     async def _open_async(self):
+        self.step = "find in"
         ins, all_in = await _find(MidiInPort.get_device_selector(), self.match)
+        self.step = "find out"
         outs, all_out = await _find(MidiOutPort.get_device_selector(), self.match)
         if not ins or not outs:
             if all_in and not getattr(self, "_logged", False):
                 self._logged = True
                 log.info("no Bluetooth MIDI port among %s / %s", all_in, all_out)
             return None
+        self.step = "open in"
         inp = await MidiInPort.from_id_async(ins[0][0])
-        out = await MidiOutPort.from_id_async(outs[0][0])
+        self.step = "open out"
+        try: out = await MidiOutPort.from_id_async(outs[0][0])
+        except BaseException:                # cancelled or failed: don't leave the IN port open
+            try: inp and inp.close()
+            except Exception: pass
+            raise
         if not inp or not out:
             for p in (inp, out):
                 try: p and p.close()

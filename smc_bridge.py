@@ -11,7 +11,8 @@ Log:    smc_bridge.log
 
 Strips: [strips] stripN = { target = "...", step = 0.01, curve = 2 }
   fader N sets the volume 0-100% (volume = position ** curve), knob N nudges it by step per click and the
-  next fader move snaps back to the fader. A strip owns fader N and knob N.
+  next fader move snaps back to the fader. A strip owns fader N and knob N. A strip with
+  knob = { action = "brightness", step = 2 } turns knob N into a brightness knob for its monitor:N instead.
 Targets: master | mic | focused | monitor:N | tab | strip:N | device:<name part> | window:<title part> | app.exe
 CLAUDE.md explains how the pieces fit together.
 """
@@ -106,6 +107,7 @@ class Screens:
     """Monitor list plus, per exe, the monitor of its top-most visible window."""
     def __init__(self):
         self.monitors, self.hmon_to_n, self.exe_mon, self.windows, self.top_on = [], {}, {}, [], {}
+        self.rects = []      # (x, y, w, h) of each entry in self.windows, same index
         self._mt = self._wt = 0
 
     def refresh_monitors(self, force=False):
@@ -171,16 +173,19 @@ class Screens:
             exe = pid_exe(pid.value)
             mon = self.hmon_to_n.get(int(user32.MonitorFromWindow(hwnd, 2) or 0))
             wins.append((buf.value, exe, mon))
+            rc = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rc))
+            rects.append((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top))
             if exe and mon:
                 mons_by_exe.setdefault(exe, set()).add(mon)
                 top_on.setdefault((exe, mon), len(wins) - 1)   # z-order index of the exe's top window on that monitor
             return True
-        top_on = {}
+        top_on, rects = {}, []
         user32.EnumWindows(WNDENUMPROC(cb), 0)
         self.top_on = top_on
         # an app with windows on several monitors has one audio stream, so it can't be placed: 0 = several
         self.exe_mon = {e: (next(iter(s)) if len(s) == 1 else 0) for e, s in mons_by_exe.items()}
-        self.windows = wins
+        self.windows, self.rects = wins, rects
 
 screens = Screens()
 
@@ -572,18 +577,51 @@ class ChromeLink:
 
     def window_monitors(self):
         """Browser window id -> (monitor, z-order index), by matching each window's active tab title to the
-        real window title ("<tab title> - Google Chrome", "<tab title> - Brave", ...)."""
-        out, used = {}, set()
+        real window title ("<tab title> - Google Chrome", "<tab title> - Brave", ...). Two windows can show
+        tabs with the same title (two Sportsnet games), so every title match is also scored by how close the
+        extension's window bounds are to the real window's rectangle, and the closest pairs win. Chrome's
+        bounds are in its own DIPs (on one test setup the bridge's numbers x 0.8), so the scale that fits best
+        is found first. Before Nov 23 2026 the first title match won, which swapped the two windows' monitors."""
         real = [(i, t, exe, mon) for i, (t, exe, mon) in enumerate(screens.windows) if exe in CHROMIUM and mon]
+        rects = screens.rects
+        pairs = []                      # (extension bounds or None, real rect or None, z index, window id, monitor)
         for w in self.windows:
             if w.get("state") == "minimized": continue
             act = next((x for x in w.get("tabs", []) if x.get("active")), None)
             title = ((act or {}).get("title") or "").strip()
             if not title: continue
+            try: b = (int(w["left"]), int(w["top"]), int(w["width"]), int(w["height"]))
+            except (KeyError, TypeError, ValueError): b = None
             for i, t, exe, mon in real:
-                if i not in used and (not w.get("exe") or exe == w["exe"]) and t.startswith(title[:80]):
-                    out[w["id"]] = (mon, i); used.add(i); break
+                if (not w.get("exe") or exe == w["exe"]) and t.startswith(title[:80]):
+                    pairs.append((b, rects[i] if i < len(rects) else None, i, w["id"], mon))
+        scales = {round(b[2] / r[2], 3) for b, r, *_ in pairs if b and r and r[2] > 0} | {1.0}
+        best = None
+        for sc in sorted(scales):
+            out, costs = self._assign(pairs, sc)
+            key = (sum(min(c, 1e6) for c in costs.values()), sc)
+            if best is None or key < best[0]: best = (key, out, costs, sc)
+        _, out, costs, sc = best or (None, {}, {}, 1.0)
+        sig = sorted((wid, m[0]) for wid, m in out.items())
+        if sig != getattr(self, "_wm_sig", None):         # log only when the placement changes
+            self._wm_sig = sig
+            log.info("browser windows on monitors (scale %g): %s", sc, ", ".join(
+                f"{wid}=M{m[0]} (off by {costs[wid]:g}px)" if costs[wid] < 1e9 else f"{wid}=M{m[0]} (title only)"
+                for wid, m in sorted(out.items())))
         return out
+
+    @staticmethod
+    def _assign(pairs, sc):
+        """Closest-first pairing of extension windows to real windows, with real rects scaled by sc.
+        Cost = summed gap in x, y, width, height; unknown bounds = 1e9 (falls back to z-order like before)."""
+        def cost(b, r):
+            if not b or not r: return 1e9
+            return round(sum(abs(a - c * sc) for a, c in zip(b, r)))
+        out, used, costs = {}, set(), {}
+        for c, i, wid, mon in sorted(((cost(b, r), i, wid, mon) for b, r, i, wid, mon in pairs), key=lambda p: (p[0], p[1])):
+            if i in used or wid in out: continue
+            out[wid] = (mon, i); used.add(i); costs[wid] = c
+        return out, costs
 
 # ---------- shared volume targets ----------
 class Ent:
@@ -1495,6 +1533,15 @@ class Bridge:
         if self.learn: return print(f"knob{idx}  {'+' if d > 0 else ''}{d}")
         st = self.strip(idx)
         if st:
+            kb = self.strip_cfg(idx).get("knob")
+            if isinstance(kb, dict) and kb.get("action") == "brightness":
+                # knob override: the fader keeps the strip's volume, the knob sets that monitor's brightness
+                mons = kb.get("monitors")
+                if not mons:
+                    m = re.fullmatch(r"monitor:(\d+)", str(self.strip_cfg(idx).get("target", "")).strip().lower())
+                    mons = [int(m.group(1))] if m else None
+                brightness.step(round(d * float(kb.get("step", 2))), mons)
+                return
             step = float(self.strip_cfg(idx).get("step", 0.01))
             for e in self.strip_ents(st):
                 cur = e.vol if e.kind == "tab" else self.ent_get(e)
@@ -1829,7 +1876,8 @@ class Bridge:
                 if t.get("audible") or t.get("active") or t["id"] in used:
                     chrome["tabs"].append({"id": t["id"], "browser": t.get("browser"), "title": t.get("title"), "audible": t.get("audible"),
                                            "active": t.get("active"), "vol": t.get("vol"), "mode": t.get("mode"),
-                                           "found": t.get("found"), "monitor": (wm.get(t["window"]) or (None,))[0]})
+                                           "found": t.get("found"), "monitor": (wm.get(t["window"]) or (None,))[0],
+                                           "window": t.get("window")})
         bi = self.ble.info or {}
         data = {"connected": self.inp.name if self.inp else None,
                 "via": self.via if self.inp else None,
