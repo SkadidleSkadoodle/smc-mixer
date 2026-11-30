@@ -1456,29 +1456,20 @@ class Bridge:
             except Exception: pass
         return next((nm for nm, i in self.audio.device_ids.items() if str(i).lower() == str(cur_id).lower()), None)
 
-    def cycle_output(self, parts=None, skip=()):
-        names = [nm for nm in self.output_names(parts) if nm not in skip]
+    def cycle_output(self, parts=None):
+        names = self.output_names(parts)
         if not names:
             log.info("no output devices to switch to"); return None
         cur = self.current_output()
         nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
         return self.set_output(nxt)
 
-    def cycle_parts(self):
-        """The device list of the output_cycle button (Select 8), so other buttons rotate through the same outputs."""
-        for a in self.cfg.get("buttons", {}).values():
-            if isinstance(a, dict) and a.get("action") == "output_cycle": return a.get("devices")
-        return None
-
     def headphones_or_mute(self, name, note, a):
-        """Headphones connected: switch to them, or, if already on them, go on to the next output in the
-        output_cycle button's list (so this button and Select 8 always agree). Not connected: toggle a mute
+        """Headphones connected: switch to them (already on them: stay there). Not connected: toggle a mute
         (default: what the strip with this button's number controls)."""
         hp = self.output_names([a.get("device", "Headphones")])
         if hp:
-            if self.current_output() == hp[0]:
-                self.cycle_output(a.get("devices") or self.cycle_parts(), skip=hp[:1])
-            else:
+            if self.current_output() != hp[0]:
                 self.set_output(hp[0])
         else:
             ents = self.resolve_target(a.get("mute") or f"strip:{self.pick_strip_n(name, a)}")

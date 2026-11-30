@@ -284,7 +284,7 @@ function legendBase(id) {
     case "output_cycle": return live?.output ? `Output: ${live.output.replace(/\s*\(.*\)\s*$/, "")}` : "Next output";
     case "headphones_or_mute": {
       const hp = (live?.devices || []).find(d => d.toLowerCase().includes(String(a.device || "Headphones").toLowerCase()));
-      return live && !hp ? `Mute ${a.strip || C[id]?.strip || "?"} (no headphones)` : "Headphones / back";
+      return live && !hp ? `Mute ${a.strip || C[id]?.strip || "?"} (no headphones)` : "Headphones";
     }
     case "desktop_reset": return `Reset desktop ${a.desktop || 1}`;
     case "brightness": return `Brightness ${a.step < 0 ? "down" : "up"}`;
@@ -537,7 +537,7 @@ function renderEditor() {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
       output_cycle: "Switches Windows to the next output device in the list below each press.",
-      headphones_or_mute: "Headphones connected: switches to them, and when you're already on them, goes on to the next output in the Switch audio output button's list, so both buttons always agree. Headphones off: mutes and unmutes what this strip controls instead. Lit while on the headphones, or while muted.",
+      headphones_or_mute: "Headphones connected: switches to them, and stays on them if they're already playing. Headphones off: mutes and unmutes what this strip controls instead. Lit while on the headphones, or while muted.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",

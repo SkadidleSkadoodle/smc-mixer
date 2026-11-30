@@ -245,14 +245,13 @@ b.cycle_output(pick)
 check("output_cycle from an unticked device goes to the first ticked one", _set == ["A"], str(_set))
 _set.clear(); b.cycle_output(["Speakers (Realtek(R) Audio)", "not plugged in"])
 check("ticked device that isn't connected is skipped", _set == ["B"], str(_set))
-# headphones_or_mute (Rec 8): headphones when connected, back along Select 8's list, else mute strip 8
-b.cfg.setdefault("buttons", {})["select8"] = {"action": "output_cycle", "devices": pick}
+# headphones_or_mute (Rec 8): headphones when connected (and stays there), else mute strip 8
 hm = {"action": "headphones_or_mute"}
 _cur.id = "C"; _set.clear()
 b.headphones_or_mute("rec8", 0, hm)
 check("headphones button switches to the headphones", _set == ["A"], str(_set))
 b.headphones_or_mute("rec8", 0, hm)
-check("pressed on the headphones it goes on along Select 8's list", _set == ["A", "C"], str(_set))
+check("pressed again on the headphones it stays there", _set == ["A"] and _cur.id == "A", str(_set))
 _muted, _asked = [False], []
 _sv = (b.resolve_target, b.ent_mute_get, b.ent_mute_set)
 b.resolve_target = lambda t: (_asked.append(t), ["E"])[1]
