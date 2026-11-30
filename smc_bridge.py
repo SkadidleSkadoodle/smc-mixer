@@ -943,6 +943,7 @@ class Bridge:
         self.saved_picked = {int(k): v for k, v in saved.get("picked", {}).items()}
         self.light_enabled = bool(saved.get("light_enabled", True))   # the Claude light feature, switched by a button
         self.toggle_anim = None                              # (start time, pattern) flashed on the toggle button
+        self.anims = {}                                      # note -> (start time, pattern): feedback flashes
         self.controlled_apps = set(saved.get("apps", []))   # exes the mixer has ever set (reset when it's unplugged)
         self.released, self.reset_pids, self.tabs_reset_gen = False, set(), None
         self.muted_eps, self.muted_tabs = set(), set()
@@ -1355,6 +1356,7 @@ class Bridge:
         for name, a in self.cfg.get("buttons", {}).items():
             if name not in NAME_TO_NOTE: continue
             note, act = NAME_TO_NOTE[name], a.get("action")
+            if note in self.anims: continue                  # a feedback flash is playing on it
             if act == "mute":
                 ents = self.resolve_target(a.get("target"))
                 m = self.ent_mute_get(ents[0]) if ents else None
@@ -1364,12 +1366,8 @@ class Bridge:
                 self.led(note, bool(st and st.waiting))
             elif act == "solo":
                 self.led(note, self.pick_strip_n(name, a) in self.soloed)
-            elif act == "headphones_or_mute":               # lit = on the headphones, or (unplugged) muted
-                hp = self.output_names([a.get("device", "Headphones")])
-                if hp: self.led(note, self.current_output(ask=False) == hp[0])
-                else:
-                    ents = self.resolve_target(a.get("mute") or f"strip:{self.pick_strip_n(name, a)}")
-                    self.led(note, bool(ents and self.ent_mute_get(ents[0])))
+            elif act == "headphones_or_mute":               # feedback flashes only, dark otherwise
+                self.led(note, False)
             elif act == "status_light_toggle":
                 self.led(note, self.toggle_led_on())         # dark except for the short on/off flash
             elif act == "pause":
@@ -1465,13 +1463,15 @@ class Bridge:
         return self.set_output(nxt)
 
     def headphones_or_mute(self, name, note, a):
-        """Headphones connected: switch to them (already on them: stay there). Not connected: toggle a mute
-        (default: what the strip with this button's number controls)."""
+        """Headphones connected: switch to them (already on them: stay there), LED on for 2 s. Not connected:
+        toggle a mute (default: what the strip with this button's number controls), LED blinks for 4 s."""
         hp = self.output_names([a.get("device", "Headphones")])
         if hp:
             if self.current_output() != hp[0]:
                 self.set_output(hp[0])
+            self.flash(note, [(True, 2.0)])
         else:
+            self.flash(note, BLINK * 8)
             ents = self.resolve_target(a.get("mute") or f"strip:{self.pick_strip_n(name, a)}")
             if ents:
                 new = not self.ent_mute_get(ents[0])
@@ -1542,6 +1542,30 @@ class Bridge:
         for note in self.light_notes(): self.led(note, on)
         if self.toggle_anim:
             for note in self.toggle_notes(): self.led(note, self.toggle_led_on())
+        self.drive_anims()
+
+    def flash(self, note, pattern):
+        """Play an on/off pattern [(on, secs), ...] on one button's LED, then let sync_leds take it back."""
+        if note is None: return
+        self.anims[note] = (time.time(), pattern)
+        self.drive_anims()
+
+    def drive_anims(self):
+        now = time.time()
+        for note, (t0, pattern) in list(self.anims.items()):
+            dt, on = now - t0, None
+            for o, dur in pattern:
+                if dt < dur: on = o; break
+                dt -= dur
+            if on is None:                                   # played out
+                del self.anims[note]; self.led(note, False); self.sync_leds()
+            else: self.led(note, on)
+
+    def output_blinks(self, name, parts=None):
+        """Select 8 feedback: headphones 1 blink, then 3, 5, ... for the other outputs in the rotation."""
+        names = self.output_names(parts)
+        names.sort(key=lambda nm: "headphone" not in nm.lower())          # headphones first, rest keep their order
+        return 1 + 2 * names.index(name) if name in names else 1
 
     # ----- handlers -----
     def on_fader(self, idx, pitch):
@@ -1661,7 +1685,8 @@ class Bridge:
         elif act == "pause":
             self.toggle_pause(self.pick_strip_n(name, a))
         elif act == "output_cycle":
-            self.cycle_output(a.get("devices"))
+            nxt = self.cycle_output(a.get("devices"))
+            if nxt: self.flash(note, BLINK * self.output_blinks(nxt, a.get("devices")))
         elif act == "headphones_or_mute":
             self.headphones_or_mute(name, note, a)
         elif act == "status_light":
@@ -2014,6 +2039,7 @@ class Bridge:
 # Flash patterns for the Claude light on/off button: (lit, seconds) steps, then dark.
 LIGHT_ON_PATTERN = [(True, 0.12), (False, 0.12)] * 3     # three quick blinks: feature switched on
 LIGHT_OFF_PATTERN = [(True, 0.9)]                         # one long flash: feature switched off
+BLINK = [(True, 0.25), (False, 0.25)]                     # one countable blink (0.5 s), for feedback flashes
 
 EXIT_RESTART, EXIT_ALREADY_RUNNING = 75, 3
 _mutexes = []

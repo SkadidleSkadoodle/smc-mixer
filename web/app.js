@@ -536,8 +536,8 @@ function renderEditor() {
     const HINT = {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
-      output_cycle: "Switches Windows to the next output device in the list below each press.",
-      headphones_or_mute: "Headphones connected: switches to them, and stays on them if they're already playing. Headphones off: mutes and unmutes what this strip controls instead. Lit while on the headphones, or while muted.",
+      output_cycle: "Switches Windows to the next output device in the list below each press. The light then blinks to tell you which one: headphones once, the next device 3 times, then 5, 7 and so on, in the order of the list.",
+      headphones_or_mute: "Headphones connected: switches to them, and stays on them if they're already playing. Headphones off: mutes and unmutes what this strip controls instead. The light stays on for 2 s after switching to the headphones, and blinks for 4 s when they aren't connected.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",

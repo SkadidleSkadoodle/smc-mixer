@@ -252,6 +252,11 @@ b.headphones_or_mute("rec8", 0, hm)
 check("headphones button switches to the headphones", _set == ["A"], str(_set))
 b.headphones_or_mute("rec8", 0, hm)
 check("pressed again on the headphones it stays there", _set == ["A"] and _cur.id == "A", str(_set))
+check("on the headphones its light is on for 2 s", b.anims.get(0, (0, None))[1] == [(True, 2.0)])
+check("Select 8 blinks: headphones 1, USB speakers 3", b.output_blinks("Headphones (WH-1000XM4)", pick) == 1
+      and b.output_blinks("Speakers (USB HIFI AUDIO)", pick) == 3)
+check("Select 8 blinks: 2 more per extra output (DELL sorts first but comes after headphones)",
+      [b.output_blinks(n) for n in sorted(b.audio.device_ids)] == [3, 1, 5, 7])
 _muted, _asked = [False], []
 _sv = (b.resolve_target, b.ent_mute_get, b.ent_mute_set)
 b.resolve_target = lambda t: (_asked.append(t), ["E"])[1]
@@ -260,6 +265,7 @@ b.ent_mute_set = lambda e, m: _muted.__setitem__(0, m)
 del b.audio.device_ids["Headphones (WH-1000XM4)"]; _set.clear()
 b.headphones_or_mute("rec8", 0, hm)
 check("headphones off: it mutes strip 8 instead", _muted[0] and _asked[0] == "strip:8" and not _set, f"{_muted} {_asked} {_set}")
+check("headphones off: its light blinks for 4 s", sum(d for _, d in b.anims[0][1]) == 4.0)
 b.headphones_or_mute("rec8", 0, hm)
 check("and unmutes on the next press", not _muted[0])
 b.resolve_target, b.ent_mute_get, b.ent_mute_set = _sv
