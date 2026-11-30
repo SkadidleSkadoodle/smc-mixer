@@ -1364,6 +1364,12 @@ class Bridge:
                 self.led(note, bool(st and st.waiting))
             elif act == "solo":
                 self.led(note, self.pick_strip_n(name, a) in self.soloed)
+            elif act == "headphones_or_mute":               # lit = on the headphones, or (unplugged) muted
+                hp = self.output_names([a.get("device", "Headphones")])
+                if hp: self.led(note, self.current_output(ask=False) == hp[0])
+                else:
+                    ents = self.resolve_target(a.get("mute") or f"strip:{self.pick_strip_n(name, a)}")
+                    self.led(note, bool(ents and self.ent_mute_get(ents[0])))
             elif act == "status_light_toggle":
                 self.led(note, self.toggle_led_on())         # dark except for the short on/off flash
             elif act == "pause":
@@ -1435,20 +1441,54 @@ class Bridge:
             self.paused[n], self.paused_t[n] = [e.key for e in ents], time.time()
         self.sync_leds(); self.status_due = True
 
-    def cycle_output(self, parts=None):
-        devs = dict(self.audio.device_ids)
-        names = sorted(devs)
+    def output_names(self, parts=None):
+        names = sorted(self.audio.device_ids)
         if parts:
             names = list(dict.fromkeys(nm for p in parts for nm in names if str(p).lower() in nm.lower()))
+        return names
+
+    def current_output(self, ask=True):
+        cur_id = self.audio.default_id
+        if ask:
+            try:                                             # ask Windows now: the scanner's copy can be stale
+                d = AudioUtilities.GetSpeakers()
+                cur_id = getattr(d, "id", None) or d.GetId()
+            except Exception: pass
+        return next((nm for nm, i in self.audio.device_ids.items() if str(i).lower() == str(cur_id).lower()), None)
+
+    def cycle_output(self, parts=None, skip=()):
+        names = [nm for nm in self.output_names(parts) if nm not in skip]
         if not names:
             log.info("no output devices to switch to"); return None
-        try:                                                 # ask Windows now: the scanner's copy can be stale
-            d = AudioUtilities.GetSpeakers()
-            cur_id = getattr(d, "id", None) or d.GetId()
-        except Exception:
-            cur_id = self.audio.default_id
-        cur = next((nm for nm, i in devs.items() if str(i).lower() == str(cur_id).lower()), None)
+        cur = self.current_output()
         nxt = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
+        return self.set_output(nxt)
+
+    def cycle_parts(self):
+        """The device list of the output_cycle button (Select 8), so other buttons rotate through the same outputs."""
+        for a in self.cfg.get("buttons", {}).values():
+            if isinstance(a, dict) and a.get("action") == "output_cycle": return a.get("devices")
+        return None
+
+    def headphones_or_mute(self, name, note, a):
+        """Headphones connected: switch to them, or, if already on them, go on to the next output in the
+        output_cycle button's list (so this button and Select 8 always agree). Not connected: toggle a mute
+        (default: what the strip with this button's number controls)."""
+        hp = self.output_names([a.get("device", "Headphones")])
+        if hp:
+            if self.current_output() == hp[0]:
+                self.cycle_output(a.get("devices") or self.cycle_parts(), skip=hp[:1])
+            else:
+                self.set_output(hp[0])
+        else:
+            ents = self.resolve_target(a.get("mute") or f"strip:{self.pick_strip_n(name, a)}")
+            if ents:
+                new = not self.ent_mute_get(ents[0])
+                for e in ents: self.ent_mute_set(e, new)
+        self.sync_leds()
+
+    def set_output(self, nxt):
+        devs = dict(self.audio.device_ids)
         try:
             from pycaw.constants import ERole
             roles = [ERole.eConsole, ERole.eMultimedia]
@@ -1631,6 +1671,8 @@ class Bridge:
             self.toggle_pause(self.pick_strip_n(name, a))
         elif act == "output_cycle":
             self.cycle_output(a.get("devices"))
+        elif act == "headphones_or_mute":
+            self.headphones_or_mute(name, note, a)
         elif act == "status_light":
             self.set_light("off")                            # pressing it acknowledges
         elif act == "status_light_toggle":

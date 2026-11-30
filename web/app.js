@@ -282,6 +282,10 @@ function legendBase(id) {
     case "solo": return `Solo ${a.strip || C[id]?.strip || "?"}`;
     case "pause": return `Pause ${a.strip || C[id]?.strip || "?"}`;
     case "output_cycle": return live?.output ? `Output: ${live.output.replace(/\s*\(.*\)\s*$/, "")}` : "Next output";
+    case "headphones_or_mute": {
+      const hp = (live?.devices || []).find(d => d.toLowerCase().includes(String(a.device || "Headphones").toLowerCase()));
+      return live && !hp ? `Mute ${a.strip || C[id]?.strip || "?"} (no headphones)` : "Headphones / back";
+    }
     case "desktop_reset": return `Reset desktop ${a.desktop || 1}`;
     case "brightness": return `Brightness ${a.step < 0 ? "down" : "up"}`;
     case "status_light_toggle": return `Claude light: ${live?.light_enabled === false ? "off" : "on"}`;
@@ -394,7 +398,7 @@ const TABS = {
 function tabOf(id) {
   if (getStrip(stripN(id))) return "strip";
   const a = get(id);
-  if (a && ["solo", "pause", "output_cycle", "status_light", "status_light_toggle", "brightness", "desktop_reset"].includes(a.action)) return "special";
+  if (a && ["solo", "pause", "output_cycle", "headphones_or_mute", "status_light", "status_light_toggle", "brightness", "desktop_reset"].includes(a.action)) return "special";
   return !a ? "none" : (a.action === "run" || a.action === "open") ? "launch" : a.action;
 }
 const APPS = ["Spotify.exe", "chrome.exe", "Discord.exe", "steam.exe", "Telegram.exe", "msedge.exe", "firefox.exe", "obs64.exe", "vlc.exe", "Teams.exe", "Zoom.exe"];
@@ -528,11 +532,12 @@ function renderEditor() {
       `<p class="hint">Press once to mute, again to unmute. The button light follows the real mute state, even if you mute from Windows.</p>`;
   } else if (tab === "special") {
     const act = a?.action === "brightness" ? (a.step < 0 ? "brightness-" : "brightness+") : (a?.action || "solo"), n = a?.strip || c.strip || 1;
-    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
+    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["headphones_or_mute", "Headphones, or mute when they're off"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
     const HINT = {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
       output_cycle: "Switches Windows to the next output device in the list below each press.",
+      headphones_or_mute: "Headphones connected: switches to them, and when you're already on them, goes on to the next output in the Switch audio output button's list, so both buttons always agree. Headphones off: mutes and unmutes what this strip controls instead. Lit while on the headphones, or while muted.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",

@@ -245,6 +245,25 @@ b.cycle_output(pick)
 check("output_cycle from an unticked device goes to the first ticked one", _set == ["A"], str(_set))
 _set.clear(); b.cycle_output(["Speakers (Realtek(R) Audio)", "not plugged in"])
 check("ticked device that isn't connected is skipped", _set == ["B"], str(_set))
+# headphones_or_mute (Rec 8): headphones when connected, back along Select 8's list, else mute strip 8
+b.cfg.setdefault("buttons", {})["select8"] = {"action": "output_cycle", "devices": pick}
+hm = {"action": "headphones_or_mute"}
+_cur.id = "C"; _set.clear()
+b.headphones_or_mute("rec8", 0, hm)
+check("headphones button switches to the headphones", _set == ["A"], str(_set))
+b.headphones_or_mute("rec8", 0, hm)
+check("pressed on the headphones it goes on along Select 8's list", _set == ["A", "C"], str(_set))
+_muted, _asked = [False], []
+_sv = (b.resolve_target, b.ent_mute_get, b.ent_mute_set)
+b.resolve_target = lambda t: (_asked.append(t), ["E"])[1]
+b.ent_mute_get = lambda e: _muted[0]
+b.ent_mute_set = lambda e, m: _muted.__setitem__(0, m)
+del b.audio.device_ids["Headphones (WH-1000XM4)"]; _set.clear()
+b.headphones_or_mute("rec8", 0, hm)
+check("headphones off: it mutes strip 8 instead", _muted[0] and _asked[0] == "strip:8" and not _set, f"{_muted} {_asked} {_set}")
+b.headphones_or_mute("rec8", 0, hm)
+check("and unmutes on the next press", not _muted[0])
+b.resolve_target, b.ent_mute_get, b.ent_mute_set = _sv
 AU.GetSpeakers, AU.SetDefaultDevice, b.audio.rescan = _saved
 
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
