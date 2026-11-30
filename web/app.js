@@ -532,7 +532,7 @@ function renderEditor() {
     const HINT = {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
-      output_cycle: "Switches Windows to the next active output device (headphones, speakers, monitor) each press.",
+      output_cycle: "Switches Windows to the next output device in the list below each press.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",
@@ -542,7 +542,7 @@ function renderEditor() {
     body = `<div class="fieldrow"><label class="field"><span>Action</span><select id="spAction">${SP.map(([v, t]) => `<option value="${v}"${v === act ? " selected" : ""}>${t}</option>`).join("")}</select></label>
       ${act === "solo" || act === "pause" ? `<label class="field"><span>Strip</span><select id="spStrip">${[1,2,3,4,5,6,7,8].map(i => `<option value="${i}"${i === n ? " selected" : ""}>Strip ${i}${getStrip(i) ? " · " + esc(stripName(i)) : ""}</option>`).join("")}</select></label>` : ""}</div>
       <p class="hint">${HINT[act]}</p>
-      ${act === "output_cycle" && live?.devices?.length ? `<p class="hint">Cycles through: ${live.devices.map(esc).join(", ")}. Now: <b>${esc(live.output || "unknown")}</b></p>` : ""}`;
+      ${act === "output_cycle" ? outputPicker(a) : ""}`;
   } else if (tab === "pick_tab") {
     const n = a?.strip || c.strip || 5, st = getStrip(n);
     body = `<div class="fieldrow"><label class="field"><span>Picks the tab for</span><select id="pickStrip">${[1,2,3,4,5,6,7,8].map(i => `<option value="${i}"${i === n ? " selected" : ""}>Strip ${i}${getStrip(i) ? " · " + esc(tgtLabel(getStrip(i).target)) : " (not set up)"}</option>`).join("")}</select></label></div>
@@ -567,6 +567,17 @@ function renderEditor() {
   wireEditor();
   renderLiveEditor();
   renderLiveExtras();
+}
+// checkboxes for which output devices the output_cycle button rotates through (devices = name parts, none = all)
+function outputPicker(a) {
+  const parts = Array.isArray(a?.devices) ? a.devices.map(String) : [], devs = live?.devices || [];
+  if (!devs.length && !parts.length) return `<p class="hint">The output devices show here when the page is connected to your PC.</p>`;
+  const hit = (d, p) => d.toLowerCase().includes(p.toLowerCase());
+  const gone = parts.filter(p => !devs.some(d => hit(d, p)));
+  const row = (name, on, isGone) => `<label class="check"><input type="checkbox" data-outdev="${esc(name)}"${isGone ? ' data-gone="1"' : ""}${on ? " checked" : ""}> ${esc(name)}${isGone ? " (not connected now)" : ""}${name === live?.output ? " <b>(now)</b>" : ""}</label>`;
+  return `<div class="fieldrow" style="flex-direction:column;align-items:flex-start;gap:6px"><span>Rotate through</span>
+      ${devs.map(d => row(d, !parts.length || parts.some(p => hit(d, p)), false)).join("")}${gone.map(p => row(p, true, true)).join("")}</div>
+    <p class="hint">${parts.length ? "Only the ticked devices are used. A ticked device that isn't connected is skipped until it is." : "All connected devices are used. Untick the ones you want the button to skip."}</p>`;
 }
 // swing graphic + numbers for the selected strip, refreshed by live polling without rebuilding the form
 function renderLiveEditor() {
@@ -629,6 +640,14 @@ function wireEditor() {
     };
     q("#spAction").onchange = save; if (q("#spStrip")) q("#spStrip").onchange = save;
   }
+  ed.querySelectorAll("[data-outdev]").forEach(cb => cb.onchange = () => {
+    const all = [...ed.querySelectorAll("[data-outdev]")], on = all.filter(x => x.checked).map(x => x.dataset.outdev);
+    const { devices, ...rest } = get(selected) || { action: "output_cycle" };
+    // every connected device ticked (and nothing extra remembered) or nothing ticked: cycle through all of them
+    const everything = !on.length || (all.every(x => x.checked || x.dataset.gone) && on.every(d => (live?.devices || []).includes(d)));
+    setAction(selected, everything ? rest : { ...rest, devices: on });
+    renderEditor();
+  });
   if (q("#pickStrip")) q("#pickStrip").onchange = () => { setAction(selected, { action: "pick_tab", strip: +q("#pickStrip").value }); renderEditor(); };
 
   const tk = q("#tgtKind");

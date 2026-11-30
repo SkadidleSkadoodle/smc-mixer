@@ -226,6 +226,27 @@ if smc_ble.HAVE_MIDI:
     except OSError: pass
     check("port closed by Windows is marked dead so it gets reopened", bp.closed)
 
+# ---- output_cycle only rotates through the chosen devices ----
+class _Spk: pass
+_cur, _set = _Spk(), []
+_cur.id = "C"
+AU = B.AudioUtilities
+_saved = (AU.GetSpeakers, AU.SetDefaultDevice, b.audio.rescan)
+AU.GetSpeakers = staticmethod(lambda: _cur)
+AU.SetDefaultDevice = staticmethod(lambda i, roles=None: (_set.append(i), setattr(_cur, "id", i)))
+b.audio.rescan = lambda: None
+b.audio.device_ids = {"DELL S3422DWG (Display Audio)": "D", "Headphones (WH-1000XM4)": "A",
+                      "Speakers (Realtek(R) Audio)": "B", "Speakers (USB HIFI AUDIO)": "C"}
+pick = ["Headphones (WH-1000XM4)", "Speakers (USB HIFI AUDIO)"]
+seq = [b.cycle_output(pick) for _ in range(3)]
+check("output_cycle with devices skips the unticked ones", _set == ["A", "C", "A"], str(_set))
+_cur.id = "B"; _set.clear()
+b.cycle_output(pick)
+check("output_cycle from an unticked device goes to the first ticked one", _set == ["A"], str(_set))
+_set.clear(); b.cycle_output(["Speakers (Realtek(R) Audio)", "not plugged in"])
+check("ticked device that isn't connected is skipped", _set == ["B"], str(_set))
+AU.GetSpeakers, AU.SetDefaultDevice, b.audio.rescan = _saved
+
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
 sys.stdout.flush()
 os._exit(1 if fails else 0)          # background threads (media sessions, brightness) would keep it alive
