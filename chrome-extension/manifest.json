@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SMC Tab Volume",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Lets the SMC-Mixer bridge set the volume of individual Chrome tabs.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "tabCapture", "offscreen", "scripting", "webNavigation", "alarms", "activeTab", "storage"],

@@ -10,16 +10,33 @@
   const P = HTMLMediaElement.prototype;
   const vd = Object.getOwnPropertyDescriptor(P, "volume");
   const wanted = new WeakMap();          // volume the page asked for
+  const applied = new WeakMap();         // the real volume we last wrote to the element
   const known = new Set();               // WeakRefs to every media element we've seen
-  const track = el => { if (!el.__smcT) { el.__smcT = 1; known.add(new WeakRef(el)); } };
-  const applyEl = el => {
-    if (!wanted.has(el)) wanted.set(el, vd.get.call(el));
-    try { vd.set.call(el, clamp(wanted.get(el) * factor)); } catch (e) {}
+  // Some players (Reddit's, Dec 2026) change the volume without going through our setter. Then the real
+  // volume no longer matches what we wrote, and that new value is the page's own setting. Before this,
+  // the next fader move wrote the old setting back and the page's slider jumped down to it.
+  const sync = el => {
+    const real = vd.get.call(el);
+    if (!wanted.has(el) || (applied.has(el) && Math.abs(real - applied.get(el)) > 1e-4)) { wanted.set(el, real); return true; }
+    return false;
   };
+  const write = el => {
+    const v = clamp(wanted.get(el) * factor);
+    applied.set(el, v);
+    try { vd.set.call(el, v); } catch (e) {}
+    applied.set(el, vd.get.call(el));    // what the element actually stored
+  };
+  const onVol = e => { const el = e.target; if (sync(el)) write(el); };   // scale a bypassing write at once
+  const track = el => {
+    if (el.__smcT) return;
+    el.__smcT = 1; known.add(new WeakRef(el));
+    try { el.addEventListener("volumechange", onVol); } catch (e) {}
+  };
+  const applyEl = el => { sync(el); write(el); };
   Object.defineProperty(P, "volume", {
     configurable: true, enumerable: true,
-    get() { return wanted.has(this) ? wanted.get(this) : vd.get.call(this); },
-    set(v) { track(this); wanted.set(this, +v); vd.set.call(this, clamp(v * factor)); }
+    get() { if (!wanted.has(this)) return vd.get.call(this); sync(this); return wanted.get(this); },
+    set(v) { track(this); wanted.set(this, +v); write(this); }
   });
   const play = P.play;
   P.play = function () { track(this); applyEl(this); return play.apply(this, arguments); };
