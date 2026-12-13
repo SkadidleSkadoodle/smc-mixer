@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "smc-mixer",
   "display_name": "SMC Mixer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "See and change your M-VAVE SMC-Mixer setup from chat: strip targets (apps, monitors, Chrome tabs, devices), button actions, live volumes, tab picking, bridge log and restart. Talks to the local bridge at 127.0.0.1:47910.",
   "author": { "name": "Martin Gomez" },
   "server": {
@@ -23,6 +23,8 @@
     {"name": "smc_set_volume", "description": "Set a strip's volume now"},
     {"name": "smc_pick_tab", "description": "Give a strip a Chrome tab by title, id, or wait for a click"},
     {"name": "smc_light", "description": "Claude status light: waiting (blink), done (solid), off"},
+    {"name": "smc_speak", "description": "Say an answer out loud on the current output"},
+    {"name": "smc_voice_help", "description": "How the ask-Claude buttons work and how to answer them"},
     {"name": "smc_next_output", "description": "Switch to the next audio output device"},
     {"name": "smc_log", "description": "Recent bridge log lines"},
     {"name": "smc_restart_bridge", "description": "Restart the bridge after code changes"},

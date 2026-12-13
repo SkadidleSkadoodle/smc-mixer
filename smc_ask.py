@@ -13,6 +13,10 @@ from ctypes import wintypes
 log = logging.getLogger()
 user32 = ctypes.windll.user32
 URLS = {"chat": "claude://claude.ai/new?surface=chat", "code": "claude://code/new", "current": None}
+# Typed after the dictated question. No underscores or asterisks: the message box would turn them into formatting.
+INTRO = ("[About this chat: I ask these questions out loud with a button on my SMC Mixer, so expect dictation mistakes. "
+         "The SMC Mixer connector's voice help tool explains it.]")
+SPEAK = "[Asked with the speak button: also say your answer out loud with the SMC Mixer connector's speak tool.]"
 CHAT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RECENTS = r"%LOCALAPPDATA%\Claude-Data\claude_*\Session Storage\*.log"
 
@@ -46,6 +50,11 @@ class Windows:
 
     def open(self, url): os.startfile(url)
     def recent_chats(self): return recent_chats()
+
+    def type(self, text):
+        from pynput.keyboard import Controller
+        Controller().type(text)
+        time.sleep(0.3)
 
     def _exe(self, hwnd):
         pid = wintypes.DWORD()
@@ -133,7 +142,7 @@ class AskClaude:
         near = [(abs(t - self.sent_new), cid, title) for cid, title, t in self.desk.recent_chats() if -2 <= t - self.sent_new <= 20]
         if near:
             _, cid, title = min(near)
-            self.chat, self.sent_new = {"id": cid, "title": title}, None
+            self.chat, self.sent_new = {"id": cid, "title": title, "intro": True}, None
             log.info("ask claude: questions now go to the chat %r", title or cid)
             self.on_chat()
 
@@ -226,7 +235,13 @@ class AskClaude:
         if self.cancelled: return "the mixer disconnected"
         time.sleep(float(a.get("send_delay", 1.5)))                       # the last words are still being transcribed
         if not d.claude_in_front(): return "Claude isn't in front any more, the text is in its box"
+        intro = app == "same" and (starts or (self.chat and not self.chat.get("intro")))      # once per chat
+        extra = [t for t, on in ((INTRO, intro), (SPEAK, a.get("speak"))) if on]
+        if extra:
+            d.type(" " + " ".join(extra))
+            if not d.claude_in_front(): return "Claude isn't in front any more, the text is in its box"
         d.key(VK["enter"], True); d.key(VK["enter"], False)
+        if intro and self.chat: self.chat["intro"] = True; self.on_chat()
         if starts: self.sent_new = time.time()
         log.info("ask claude: sent")
         return None

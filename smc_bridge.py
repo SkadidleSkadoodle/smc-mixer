@@ -424,6 +424,7 @@ class Smtc:
         except Exception: return None
 
 smtc = Smtc()
+import smc_speak                                     # reads Claude's answers out loud
 import smc_ask                                       # hold-to-talk button for the Claude app
 import smc_ble                                       # Bluetooth MIDI + battery (shares the Smtc event loop)
 
@@ -962,6 +963,7 @@ class Bridge:
         self.ask_quiet_on = True                              # this question mutes the speakers while it listens
         self.ask_quiet_done, self.ask_learn_t = False, 0
         self.quieted = set(saved.get("quieted", []))         # outputs muted for a question, to be unmuted again
+        self.speaker = smc_speak.Speaker()
         self.ask_unmuted = False                              # the mic was muted before the question: mute it again after
         self._norm_log = {}                                   # exe -> last time its Windows level was put back
 
@@ -1657,6 +1659,7 @@ class Bridge:
         self.do_button(name, note, a)
 
     def ask_press(self, note, a):
+        self.speaker.stop()                                  # pressing it also cuts off the last answer
         if not self.ask.press(note, a): return               # still busy with the last question
         self.ask_quiet_on = a.get("mute_speakers", True) is not False
         try:
@@ -1848,6 +1851,13 @@ class Bridge:
 
     def api_light(self, state):
         return self.set_light(state)
+
+    def api_speak(self, text, stop=False):
+        if stop: self.speaker.stop(); return {"speaking": False}
+        a = next((x for x in self.cfg.get("buttons", {}).values() if x.get("action") == "ask_claude" and x.get("speak")), {})
+        n = self.speaker.say(text, a.get("voice"), a.get("rate", 1))
+        log.info("speaking %d characters on %s", n, self.current_output(ask=False))
+        return {"speaking": True, "characters": n, "output": self.current_output(ask=False)}
 
     def api_ask_new(self):
         """The next question starts a new chat, and later ones stay in it."""

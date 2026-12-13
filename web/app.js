@@ -288,7 +288,7 @@ function legendBase(id) {
     }
     case "desktop_reset": return `Reset desktop ${a.desktop || 1}`;
     case "brightness": return `Brightness ${a.step < 0 ? "down" : "up"}`;
-    case "ask_claude": return "Ask Claude" + ({ code: " Code", current: " (open chat)", chat: " (new chat)" }[a.app] || "");
+    case "ask_claude": return "Ask Claude" + ({ code: " Code", current: " (open chat)", chat: " (new chat)" }[a.app] || "") + (a.speak ? ", spoken" : "");
     case "status_light_toggle": return `Claude light: ${live?.light_enabled === false ? "off" : "on"}`;
     case "status_light": return ({ waiting: "Claude: waiting on you", done: "Claude: done" })[live?.light] || "Claude status";
     case "run": return "Run " + (a.cmd || "").split(/[\\/ ]/).pop();
@@ -550,6 +550,7 @@ function renderEditor() {
       ${act === "solo" || act === "pause" ? `<label class="field"><span>Strip</span><select id="spStrip">${[1,2,3,4,5,6,7,8].map(i => `<option value="${i}"${i === n ? " selected" : ""}>Strip ${i}${getStrip(i) ? " · " + esc(stripName(i)) : ""}</option>`).join("")}</select></label>` : ""}</div>
       <p class="hint">${HINT[act]}</p>
       ${act === "ask_claude" ? `<div class="fieldrow"><label class="field"><span>Ask in</span><select id="askApp">${[["same", "Always the same chat"], ["chat", "A new chat every time"], ["code", "A new Claude Code session"], ["current", "Whatever is open in Claude"]].map(([v, t]) => `<option value="${v}"${v === (a?.app || "same") ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label class="field"><span>Claude answers</span><select id="askSpeak"><option value="0"${a?.speak ? "" : " selected"}>In the chat</option><option value="1"${a?.speak ? " selected" : ""}>In the chat and out loud</option></select></label>
         <label class="field"><span>While it listens</span><select id="askQuiet"><option value="1"${a?.mute_speakers === false ? "" : " selected"}>Mute the speakers</option><option value="0"${a?.mute_speakers === false ? " selected" : ""}>Leave the sound on</option></select></label></div>
         ${(a?.app || "same") === "same" ? `<p class="hint">${live?.ask_chat ? `Questions go to "${esc(live.ask_chat.title || live.ask_chat.id)}".` : "The next question starts a new chat, and later ones stay in it."} ${live?.ask_chat ? `<button type="button" class="chip" id="askNew">Start a new chat next time</button>` : ""}</p>` : ""}` : ""}
       ${act === "output_cycle" ? outputPicker(a) : ""}`;
@@ -650,6 +651,7 @@ function wireEditor() {
     };
     if (q("#askApp")) q("#askApp").onchange = () => { setAction(selected, { ...get(selected), action: "ask_claude", app: q("#askApp").value }); renderEditor(); };
     if (q("#askNew")) q("#askNew").onclick = async () => { await api("/api/ask/new", { method: "POST", body: "{}" }); if (live) live.ask_chat = null; renderEditor(); };
+    if (q("#askSpeak")) q("#askSpeak").onchange = () => { const { speak, ...rest } = get(selected); setAction(selected, q("#askSpeak").value === "1" ? { ...rest, speak: true } : rest); renderEditor(); };
     if (q("#askQuiet")) q("#askQuiet").onchange = () => { const { mute_speakers, ...rest } = get(selected); setAction(selected, q("#askQuiet").value === "1" ? rest : { ...rest, mute_speakers: false }); renderEditor(); };
     q("#spAction").onchange = save; if (q("#spStrip")) q("#spStrip").onchange = save;
   }

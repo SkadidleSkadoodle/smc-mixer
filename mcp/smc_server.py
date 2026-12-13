@@ -16,7 +16,19 @@ REPO = Path(__file__).resolve().parent.parent
 PYW = os.environ.get("SMC_PYTHONW")
 PYW_CMD = [PYW] if PYW else ["pyw", "-3.12"]
 
-mcp = FastMCP("SMC Mixer")
+VOICE_HELP = """The user has a small MIDI mixer (M-VAVE SMC-Mixer) on the desk. Holding one of its buttons opens this
+Claude chat, turns on the app's dictation, and sends the question when the button is let go. So:
+- Messages are dictated: expect misheard words, missing punctuation and cut-off endings. Go with the likely meaning; only ask back if it really matters.
+- Both buttons talk to the same chat, so earlier questions are context, but a new question may be unrelated.
+- S8 (no note on the message): answer in the chat as usual. Don't call smc_speak.
+- R1 (the message ends with a note saying it was asked with the speak button): write the answer in the chat AND call
+  smc_speak once with a version meant for the ear: the answer first, about 2 to 5 short sentences, in the language of the
+  question, no markdown, lists, code, links or symbols. Say that details are in the chat when there are more. Don't mention the note or the tool.
+- A message holding nothing but a note means the microphone caught no words: say so briefly.
+- The speech plays on whatever output the user is listening to. Pressing either button stops it."""
+
+mcp = FastMCP("SMC Mixer", instructions="Controls the user's SMC-Mixer. Some chats are asked out loud through a mixer "
+              "button. If a message ends with a bracketed note about the speak button, follow it:\n" + VOICE_HELP)
 
 
 def call(method, path, body=None, timeout=8):
@@ -114,7 +126,7 @@ def smc_set_control(name: str, settings: dict | None = None) -> dict:
       {"action": "brightness", "step": 10}                monitor brightness +/- step % over DDC/CI (optional "monitors": [1, 3])
       {"action": "desktop_reset", "desktop": 1}           double press: close every window/tab on virtual desktop N (force after 2 s)
       {"action": "status_light"}                          Claude status light (pressing it clears it)
-      {"action": "ask_claude", "app": "same"}             hold to talk to the Claude app, let go to send (same chat always, or "chat" = new each time, "code", "current")
+      {"action": "ask_claude", "app": "same"}             hold to talk to the Claude app, let go to send (optional "speak": true = answer out loud too; same chat always, or "chat" = new each time, "code", "current")
       {"action": "run", "cmd": "start spotify:"}          or {"action": "open", "path": "C:\\\\..."}
     Knob (no strip): {"action":"scroll","axis":"v","amount":1} | {"action":"keys","cw":"ctrl+plus","ccw":"ctrl+minus"}
       | {"action":"media","cw":"next","ccw":"previous","app":"Spotify.exe"} | {"action":"volume_step","target":"master","step":0.01}
@@ -147,6 +159,20 @@ def smc_light(state: str) -> dict:
     """Claude status light on the mixer (the button mapped to "status_light", Select 8 by default):
     "waiting" blinks it (Claude needs the user), "done" lights it (Claude finished), "off" turns it off."""
     return call("POST", "/api/light", {"state": state})["result"]
+
+
+@mcp.tool()
+def smc_speak(text: str) -> dict:
+    """Say an answer out loud on the output the user is listening to. Use it once per question when the message ends with
+    the note that it was asked with the speak button (R1), or when asked to say something out loud. text: written for the
+    ear, 2 to 5 short sentences, no markdown, code or links. Returns at once while it keeps talking."""
+    return call("POST", "/api/speak", {"text": text}).get("result")
+
+
+@mcp.tool()
+def smc_voice_help() -> str:
+    """What the mixer's ask-Claude buttons are and how to answer questions that came in through them."""
+    return VOICE_HELP
 
 
 @mcp.tool()
@@ -207,7 +233,7 @@ def smc_project_info() -> dict:
         "repo": str(REPO), "launcher_url": BASE,
         "ui_files": [str(REPO / "web" / f) for f in ("index.html", "app.css", "app.js")],
         "ui_note": "Editing anything in web/ reloads open Launcher pages automatically; no restart needed.",
-        "bridge_files": [str(REPO / "smc_bridge.py"), str(REPO / "smc_web.py")],
+        "bridge_files": [str(REPO / "smc_bridge.py"), str(REPO / "smc_web.py"), str(REPO / "smc_ask.py"), str(REPO / "smc_speak.py")],
         "bridge_note": "After editing bridge code, call smc_restart_bridge.",
         "extension": str(REPO / "chrome-extension"),
         "extension_note": "After editing the extension, call smc_reload_extension.",
