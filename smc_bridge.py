@@ -956,6 +956,9 @@ class Bridge:
         self.desk_reset, self.reset_armed, self.reset_note = DesktopReset(self.link), 0, None
         self.holds = {}                                       # note -> pending press-and-hold timer
         self.ask = smc_ask.AskClaude(smc_ask.Windows(pid_exe))   # hold a button, ask Claude out loud
+        self.ask_quiet_on = True                              # this question mutes the speakers while it listens
+        self.ask_quiet_done = False
+        self.quieted = set(saved.get("quieted", []))         # outputs muted for a question, to be unmuted again
         self.ask_unmuted = False                              # the mic was muted before the question: mute it again after
         self._norm_log = {}                                   # exe -> last time its Windows level was put back
 
@@ -1652,12 +1655,37 @@ class Bridge:
 
     def ask_press(self, note, a):
         if not self.ask.press(note, a): return               # still busy with the last question
+        self.ask_quiet_on = a.get("mute_speakers", True) is not False
         try:
             if self.audio.get_mute("mic"):
                 self.audio.set_mute("mic", False); self.ask_unmuted = True
         except Exception as e: log.warning("ask claude, unmuting the mic: %s", e)
 
+    def quiet_speakers(self, on):
+        """Mute every output except headphones while Claude listens, so the mic only hears you. Outputs you had
+        already muted are left alone. What was muted is saved at once, so a crash can't leave it that way."""
+        before = set(self.quieted)
+        if on:
+            for name, ep in list(self.audio.devices.items()):
+                if name in self.quieted or re.search(r"head(phone|set)|earbud", name, re.I): continue
+                try:
+                    if not ep.GetMute(): ep.SetMute(1, None); self.quieted.add(name)
+                except Exception as e: log.warning("ask claude, muting %s: %s", name, e)
+        else:
+            for name in list(self.quieted):
+                ep = self.audio.devices.get(name)
+                if ep is None: continue                      # unplugged meanwhile: unmuted when it's back
+                try: ep.SetMute(0, None); self.quieted.discard(name)
+                except Exception as e: log.debug("ask claude, unmuting %s: %s", name, e)
+        if self.quieted != before: self.save_state(); self.status_due = True
+
     def drive_ask(self):
+        listening = self.ask.state == "listening" and not self.ask.up.is_set()
+        if listening and self.ask_quiet_on:
+            if not self.ask_quiet_done: self.ask_quiet_done = True; self.quiet_speakers(True)
+        else:
+            self.ask_quiet_done = False
+            if self.quieted: self.quiet_speakers(False)
         if self.ask.note is None: return
         self.led(self.ask.note, self.ask.led())
         if self.ask.state in ("opening", "listening"): return
@@ -1830,6 +1858,7 @@ class Bridge:
 
     def do_restart(self):
         log.info("restarting on request")
+        if self.quieted: self.quiet_speakers(False)
         self.close_ports()
         if os.environ.get("SMC_SUPERVISED"):
             os._exit(EXIT_RESTART)
@@ -1888,12 +1917,15 @@ class Bridge:
             except Exception as ex:
                 log.warning("strip %s: %s", n, ex)
         if self.state_dirty and time.time() - self.state_t > 2:
-            self.state_t, self.state_dirty = time.time(), False
-            picked = {str(n): st.picked for n, st in self.strips.items() if st.picked}
-            try: _atomic_json(STATE_PATH, {"picked": picked, "apps": sorted(self.controlled_apps),
-                                           "light_enabled": self.light_enabled})
-            except Exception as ex: log.warning("state save: %s", ex)
+            self.save_state()
         self.write_status()
+
+    def save_state(self):
+        self.state_t, self.state_dirty = time.time(), False
+        picked = {str(n): st.picked for n, st in self.strips.items() if st.picked}
+        try: _atomic_json(STATE_PATH, {"picked": picked, "apps": sorted(self.controlled_apps),
+                                       "light_enabled": self.light_enabled, "quieted": sorted(self.quieted)})
+        except Exception as ex: log.warning("state save: %s", ex)
 
     def ent_playing(self, e):
         """Is sound actually coming out of this target right now?"""

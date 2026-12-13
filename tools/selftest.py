@@ -332,6 +332,25 @@ class MicDesk(smc_ask.Windows):
         self.mics = [("Mic", M(), M())]
 check("ask_claude sees Claude recording, not other apps or a finished recording",
       [MicDesk(x).mic_open() for x in ([(1, 1)], [(1, 0)], [(2, 1)], [])] == [True, False, False, False])
+class Ep:
+    def __init__(self, m=0): self.m = m
+    def GetMute(self): return self.m
+    def SetMute(self, m, _): self.m = m
+_devs, _sv_out = {"Speakers (USB)": Ep(), "DELL (Display)": Ep(1), "Headphones (WH)": Ep()}, b.out
+b.audio.devices, b.out = _devs, None
+mutes = lambda: [e.m for e in _devs.values()]
+b.ask.state = "opening"; b.drive_ask(); _opening = mutes()
+b.ask.state = "listening"; b.ask.up.clear(); b.drive_ask()
+check("ask_claude mutes the speakers only once it's listening, never the headphones", (_opening, mutes()) == ([0, 1, 0], [1, 1, 0]), str(mutes()))
+check("the muted speakers are saved at once, for after a crash", B.json.load(open(B.STATE_PATH))["quieted"] == ["Speakers (USB)"])
+b.ask.up.set(); b.drive_ask()
+check("ask_claude unmutes as soon as the button is let go, and leaves your own mutes", mutes() == [0, 1, 0] and not b.quieted, str(mutes()))
+b.ask.up.clear(); b.ask_quiet_on = False; b.drive_ask()
+check("mute_speakers = false leaves the sound on", mutes() == [0, 1, 0])
+b.ask_quiet_on = True; b.drive_ask(); _gone = _devs.pop("Speakers (USB)"); b.ask.state = "off"; b.drive_ask()
+_devs["Speakers (USB)"] = _gone; b.drive_ask()
+check("speakers unplugged mid-question are unmuted when they come back", _gone.m == 0 and not b.quieted)
+b.out = _sv_out
 _calls = []
 b.ask.press, b.ask.release = (lambda n, a: _calls.append("down")), (lambda: _calls.append("up"))
 b.cfg.setdefault("buttons", {})["rec1"] = {"action": "ask_claude"}; b.ask.note = 0
