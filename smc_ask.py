@@ -4,16 +4,15 @@ Hold: opens a new chat in the app and holds its dictation shortcut (Ctrl+D) down
 which stops the dictation, and Enter sends what was heard. The app does the listening and the transcribing.
 
 The app treats the shortcut as hold-to-talk when it's held for 0.5 s or more, and as start/stop when tapped.
-Windows notes when each app has the microphone open, so that tells us whether Claude is really listening:
-nothing is sent unless it was. Keys are only pressed while a Claude window is in front (Ctrl+D is "bookmark" in Chrome).
+The app's recording session in Windows' mixer tells us whether Claude is really listening: nothing is sent unless it
+was. (Windows' microphone privacy list has no start/stop times for the Claude app, so that can't be used.) Keys are only pressed while a Claude window is in front (Ctrl+D is "bookmark" in Chrome).
 """
-import ctypes, logging, os, threading, time, winreg
+import ctypes, logging, os, threading, time
 from ctypes import wintypes
 
 log = logging.getLogger()
 user32 = ctypes.windll.user32
 URLS = {"chat": "claude://claude.ai/new?surface=chat", "code": "claude://code/new", "current": None}
-MIC_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
 VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "enter": 0x0D, "space": 0x20,
       **{f"f{i}": 0x6F + i for i in range(1, 13)}}
 
@@ -25,7 +24,8 @@ def vk(name):
 
 class Windows:
     """Everything that touches the real desktop, so the checks can swap it out."""
-    def __init__(self, pid_exe): self.pid_exe = pid_exe
+    FLOW, EXE = 1, "claude.exe"                             # 1 = capture devices
+    def __init__(self, pid_exe): self.pid_exe, self.mics, self.used = pid_exe, [], {}
 
     def open(self, url): os.startfile(url)
 
@@ -56,20 +56,40 @@ class Windows:
         user32.SetForegroundWindow(h)
         return True
 
-    def mic_open(self):
-        """True while Windows says the Claude app is using the microphone (its last use has no stop time)."""
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, MIC_KEY) as root:
-                for i in range(winreg.QueryInfoKey(root)[0]):
-                    name = winreg.EnumKey(root, i)
-                    if not name.startswith("Claude_"): continue
-                    with winreg.OpenKey(root, name) as k:
-                        try:
-                            if winreg.QueryValueEx(k, "LastUsedTimeStart")[0] and not winreg.QueryValueEx(k, "LastUsedTimeStop")[0]:
-                                return True
-                        except OSError: pass
+    def begin(self):
+        """Once per question, on its thread: look up the microphones."""
+        from pycaw.pycaw import AudioUtilities, IAudioSessionManager2
+        from pycaw.api.endpointvolume import IAudioMeterInformation
+        from comtypes import CLSCTX_ALL, CoInitializeEx
+        try: CoInitializeEx(0)
         except OSError: pass
-        return False
+        self.mics, self.used = [], {}
+        col = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(self.FLOW, 1)      # active ones only
+        for i in range(col.GetCount()):
+            dev = col.Item(i)
+            try:
+                self.mics.append((AudioUtilities.CreateDevice(dev).FriendlyName,
+                                  dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2),
+                                  dev.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None).QueryInterface(IAudioMeterInformation)))
+            except Exception as e: log.warning("ask claude, microphone %d: %s", i, e)
+
+    def mic_open(self):
+        """True while the Claude app is recording from any microphone. Also notes which one and how loud it got."""
+        from pycaw.pycaw import IAudioSessionControl2
+        live = False
+        for name, mgr, meter in self.mics:
+            try:
+                ss = mgr.GetSessionEnumerator()
+                for i in range(ss.GetCount()):
+                    s = ss.GetSession(i).QueryInterface(IAudioSessionControl2)
+                    if s.GetState() == 1 and self.pid_exe(s.GetProcessId()) == self.EXE:
+                        live = True
+                        self.used[name] = max(self.used.get(name, 0.0), meter.GetPeakValue())
+            except Exception: pass                           # unplugged meanwhile
+        return live
+
+    def heard(self):
+        return ", ".join(f"{n}, peak {p:.0%}" for n, p in self.used.items()) or "no microphone"
 
     def key(self, code, down):
         user32.keybd_event(code, user32.MapVirtualKeyW(code, 0), 0 if down else 2, 0)
@@ -128,6 +148,7 @@ class AskClaude:
         d = self.desk
         url = URLS[a.get("app", "chat")]
         keys = [vk(k) for k in str(a.get("keys", "ctrl+d")).split("+")]
+        d.begin()
         if d.mic_open(): return "Claude is already listening"
         if url: d.open(url)
         def front():
@@ -144,7 +165,8 @@ class AskClaude:
                 heard = self._until(d.mic_open, self.MIC_WAIT, True)
                 if heard:
                     self._set("listening"); log.info("ask claude: listening")
-                    self.up.wait(self.MAX_HOLD)
+                    end = time.time() + self.MAX_HOLD
+                    while not self.up.wait(0.1) and time.time() < end: d.mic_open()      # keeps the peak level
                 # under 0.5 s the app reads it as a tap and would keep listening
                 time.sleep(max(0.0, 0.7 - (time.time() - t0)))
             finally:
@@ -153,6 +175,7 @@ class AskClaude:
         else:
             return "Claude didn't turn the microphone on"
         self._set("sending")
+        log.info("ask claude: let go after %.1f s (%s)", time.time() - t0, d.heard())
         if not self._until(lambda: not d.mic_open(), 3.0):                # hold to record is off in the app: tap to stop
             if not d.claude_in_front(): return "still listening, but Claude isn't in front"
             for k in keys: d.key(k, True)

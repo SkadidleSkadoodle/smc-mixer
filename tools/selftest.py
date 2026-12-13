@@ -276,6 +276,8 @@ import smc_ask
 class Desk:
     """A pretend Claude app: the mic opens while Ctrl+D is held, after `fail` presses that don't take."""
     def __init__(self, fail=0, sticky=False): self.log, self.front, self.mic, self.fail, self.sticky = [], True, False, fail, sticky
+    def begin(self): pass
+    def heard(self): return "test mic"
     def open(self, url): self.log.append(url)
     def claude_in_front(self): return self.front
     def bring_claude(self): return True
@@ -313,6 +315,23 @@ d = Desk(sticky=True); ask(d)
 check("ask_claude stops the mic when the app's hold to record is off", not d.mic and ENTER in d.log, str(d.log))
 d = Desk(); ask(d, hold=0)
 check("ask_claude: a quick tap never leaves the mic on", not d.mic and not held(d), str(d.log))
+class MicDesk(smc_ask.Windows):
+    """The microphone check itself, on fake recording sessions."""
+    def __init__(self, sessions):
+        super().__init__(lambda pid: {1: "claude.exe", 2: "chrome.exe"}.get(pid, ""))
+        class S:
+            def __init__(s, pid, st): s.pid, s.st = pid, st
+            def QueryInterface(s, _): return s
+            def GetState(s): return s.st
+            def GetProcessId(s): return s.pid
+        class M:
+            def GetSessionEnumerator(m): return m
+            def GetCount(m): return len(sessions)
+            def GetSession(m, i): return S(*sessions[i])
+            def GetPeakValue(m): return 0.5
+        self.mics = [("Mic", M(), M())]
+check("ask_claude sees Claude recording, not other apps or a finished recording",
+      [MicDesk(x).mic_open() for x in ([(1, 1)], [(1, 0)], [(2, 1)], [])] == [True, False, False, False])
 _calls = []
 b.ask.press, b.ask.release = (lambda n, a: _calls.append("down")), (lambda: _calls.append("up"))
 b.cfg.setdefault("buttons", {})["rec1"] = {"action": "ask_claude"}; b.ask.note = 0
