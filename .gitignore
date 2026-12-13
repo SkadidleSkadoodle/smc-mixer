@@ -24,3 +24,5 @@ backups/
 smc_config.toml
 CLAUDE.local.md
 mcp/build/
+# Spotify login (encrypted)
+smc_spotify_login.bin

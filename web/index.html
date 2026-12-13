@@ -14,6 +14,7 @@
     <div class="brand">SMC Launcher<small>M-VAVE SMC-Mixer</small></div>
     <nav class="nav" aria-label="Sections">
       <button type="button" data-view="mapping" aria-current="true">Mapping</button>
+      <button type="button" data-view="voice" aria-current="false">Voice</button>
       <button type="button" data-view="config" aria-current="false">Config file</button>
       <button type="button" data-view="connection" aria-current="false">Connection</button>
     </nav>
@@ -32,6 +33,7 @@
       </div>
       <span class="pill outp" id="outPill" hidden><span class="outp-k">Output</span><span id="outText"></span></span>
       <span class="batt" id="batt" hidden><span class="batt-body" aria-hidden="true"><i id="battFill"></i></span><span id="battText"></span></span>
+      <button class="btn switch" type="button" role="switch" id="wakeSwitch" aria-checked="false" title="Listen for &quot;Hey Claude&quot;, and for a reply after a spoken answer. Off: the microphones stay closed until you hold an ask button" hidden><i aria-hidden="true"></i>Hey Claude</button>
       <span class="spacer"></span>
       <button class="btn" type="button" id="btnResetVol" title="Put every app and Chrome tab back to 100% and unmuted, unmute the speakers. Master level stays where it is">Reset volumes</button>
       <button class="btn" type="button" id="btnRestartTop" title="Restart the bridge behind the Launcher, then reload this page">Restart</button>
@@ -50,6 +52,32 @@
         <h2>Your monitors</h2>
         <p class="hint">Numbered in your own order (the [monitors] order list in smc_config.toml), not Windows' display numbers. Each screen lists the faders aimed at it and what is playing there right now.</p>
         <div class="monmap" data-monmap></div>
+      </div>
+    </section>
+
+    <!-- voice -->
+    <section class="view" id="view-voice" hidden>
+      <div class="vcol">
+      <div class="card" id="vNow"></div>
+      <div class="card">
+        <h2>Try a command</h2>
+        <p class="hint">Type what you'd say after the wake words. Check shows what the mixer makes of it, Do it runs it for real.</p>
+        <div class="fieldrow"><label class="field" style="flex:1"><span>What you'd say</span><input type="text" id="vTry" style="width:100%" placeholder="set a timer for 10 minutes"></label>
+          <button class="btn" type="button" id="vCheck">Check</button><button class="btn primary" type="button" id="vRun">Do it</button></div>
+        <p class="vresult" id="vResult" aria-live="polite"></p>
+        <details><summary>Everything you can say</summary><table class="livetbl vcmds"><tbody id="vCmds"></tbody></table></details>
+      </div>
+      <div class="card"><h2>Scenes</h2>
+        <p class="hint">Say the name, with or without "mode", and everything in it is set at once. Leave a field empty to leave that alone.</p>
+        <div id="vScenes"></div>
+        <div class="fieldrow"><button class="btn" type="button" id="vAddScene">Add a scene from what's set now</button></div></div>
+      <div class="card" id="vSpotify"></div>
+      <div class="card" id="vCost"></div>
+      </div><div class="vcol">
+      <div class="card" id="vListen"></div>
+      <div class="card" id="vSpeak"></div>
+      <div class="card"><h2>Strip 7</h2><p class="hint">The same settings as on the Mapping page, for the strip that belongs to the voice.</p>
+        <div class="chips" id="vStrip" role="group" aria-label="Control on strip 7"></div><div id="vKnob"></div><div id="vEditor"></div></div>
       </div>
     </section>
 
@@ -99,5 +127,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 <script src="app.js"></script>
+<script src="voice.js"></script>
 </body>
 </html>

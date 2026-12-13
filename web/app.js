@@ -199,6 +199,16 @@ function setAction(id, a) {
   if (!a || a.action === "none") delete sec[id]; else sec[id] = hold && a.hold === undefined ? { ...a, hold } : a;
   changed();
 }
+// settings every ask_claude button shares live in [voice]; a button itself only keeps where it asks
+const askAll = a => ({ ...cfg.voice, ...a });
+function setAsk(vals) {
+  const v = cfg.voice ||= {};
+  for (const k of Object.keys(vals)) {
+    if (vals[k] === undefined) delete v[k]; else v[k] = vals[k];
+    for (const b of Object.values(cfg.buttons || {})) if (b?.action === "ask_claude") delete b[k];
+  }
+  changed();
+}
 let live = null;
 function changed() {
   store.set("smc-draft2", JSON.stringify(cfg));
@@ -264,6 +274,8 @@ function legendBase(id) {
   const sn = stripN(id), st = getStrip(sn);
   if (st) {
     if (id.startsWith("fader")) return stripName(sn);
+    if (st.knob?.action === "ask_level") return "Sound while you talk";
+    if (st.knob?.action === "seek") return `Song ±${st.knob.step ?? 5} s`;
     if (st.knob?.action === "brightness") return `Brightness ±${st.knob.step ?? 2}%`;
     return `±${Math.round((st.step ?? 0.01) * 100)}%`;
   }
@@ -288,7 +300,9 @@ function legendBase(id) {
     }
     case "desktop_reset": return `Reset desktop ${a.desktop || 1}`;
     case "brightness": return `Brightness ${a.step < 0 ? "down" : "up"}`;
-    case "ask_claude": return "Ask Claude" + ({ code: " Code", current: " (open chat)", chat: " (new chat)" }[a.app] || "") + (a.speak ? ", spoken" : "");
+    case "repeat_answer": return "Repeat answer";
+    case "ask_claude": return "Ask Claude" + ({ code: " Code", current: " (open chat)", chat: " (new chat)" }[a.app] || "") + (askAll(a).speak ? ", spoken" : "");
+    case "wake_toggle": return `Hey Claude: ${live?.wake_enabled ? "on" : "off"}`;
     case "status_light_toggle": return `Claude light: ${live?.light_enabled === false ? "off" : "on"}`;
     case "status_light": return ({ waiting: "Claude: waiting on you", done: "Claude: done" })[live?.light] || "Claude status";
     case "run": return "Run " + (a.cmd || "").split(/[\\/ ]/).pop();
@@ -363,9 +377,10 @@ function renderLiveDevice() {
     // the cap sits where the physical fader is; until it moves after a bridge restart, it shows the volume instead
     const capAt = fad != null ? fad : 0;
     const kv = dev.querySelector(`[data-kval="${n}"]`);
-    const bk = knobBrightness(n);
+    const ak = getStrip(n)?.knob?.action === "ask_level" ? live?.ask_keep ?? null : null;
+    const bk = knobBrightness(n) || (ak != null ? { pct: Math.round(ak), title: "How much of the sound stays while you talk to Claude" } : null);
     if (bk) {
-      if (kv) { kv.textContent = bk.pct != null ? bk.pct + "%" : ""; kv.classList.remove("off"); kv.title = `Monitor ${bk.mon} brightness`; }
+      if (kv) { kv.textContent = bk.pct != null ? bk.pct + "%" : ""; kv.classList.remove("off"); kv.title = bk.title || `Monitor ${bk.mon} brightness`; }
       knob.style.setProperty("--rot", (181 + (bk.pct ?? 0) / 100 * 358) + "deg");
     } else if (kv) {
       kv.textContent = getStrip(n) && vol != null ? pct(vol) : "";
@@ -399,7 +414,7 @@ const TABS = {
 function tabOf(id) {
   if (getStrip(stripN(id))) return "strip";
   const a = get(id);
-  if (a && ["solo", "pause", "output_cycle", "headphones_or_mute", "status_light", "status_light_toggle", "ask_claude", "brightness", "desktop_reset"].includes(a.action)) return "special";
+  if (a && ["solo", "pause", "output_cycle", "headphones_or_mute", "status_light", "status_light_toggle", "ask_claude", "wake_toggle", "repeat_answer", "brightness", "desktop_reset"].includes(a.action)) return "special";
   return !a ? "none" : (a.action === "run" || a.action === "open") ? "launch" : a.action;
 }
 const APPS = ["Spotify.exe", "chrome.exe", "Discord.exe", "steam.exe", "Telegram.exe", "msedge.exe", "firefox.exe", "obs64.exe", "vlc.exe", "Teams.exe", "Zoom.exe"];
@@ -533,7 +548,7 @@ function renderEditor() {
       `<p class="hint">Press once to mute, again to unmute. The button light follows the real mute state, even if you mute from Windows.</p>`;
   } else if (tab === "special") {
     const act = a?.action === "brightness" ? (a.step < 0 ? "brightness-" : "brightness+") : (a?.action || "solo"), n = a?.strip || c.strip || 1;
-    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["headphones_or_mute", "Headphones, or mute when they're off"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["ask_claude", "Ask Claude out loud (hold)"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
+    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["headphones_or_mute", "Headphones, or mute when they're off"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["ask_claude", "Ask Claude out loud (hold)"], ["wake_toggle", "Turn \"Hey Claude\" on/off"], ["repeat_answer", "Repeat / stop the spoken answer"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
     const HINT = {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
@@ -541,7 +556,9 @@ function renderEditor() {
       headphones_or_mute: "Headphones connected: switches to them, and stays on them if they're already playing. Headphones off: mutes and unmutes what this strip controls instead. The light stays on for 2 s after switching to the headphones, and blinks for 4 s when they aren't connected.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
-      ask_claude: "Hold the button, ask your question, let go to send it. It uses the app's own dictation. The light blinks while Claude opens, stays on while it's listening (start talking then), and blinks again while it sends. Speakers are muted only while the light is solid; headphones are left alone. If Claude never turned the microphone on, nothing is sent.",
+      wake_toggle: "Switches listening for \"Hey Claude\" on or off, and with it the few seconds it listens after a spoken answer. It says which one out loud, and the button lights up once for on, three times for off.",
+      repeat_answer: "Reads Claude's last spoken answer out loud again. Press it while an answer is playing to stop it. Two blinks: there's nothing to repeat yet.",
+      ask_claude: "Right after letting go, tap the button again to cancel the question, or hold it again to add more. Hold the button, ask your question, let go to send it. It uses the app's own dictation. The light blinks while Claude opens, stays on while it's listening (start talking then), and blinks again while it sends. Speakers are muted (or turned down, if you pick that) only while the light is solid; headphones just get quieter. If Claude never turned the microphone on, nothing is sent.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",
       desktop_reset: "Double press to reset virtual desktop 1. The button lights after the first press.",
       "brightness-": "Lowers the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting)."
@@ -550,8 +567,9 @@ function renderEditor() {
       ${act === "solo" || act === "pause" ? `<label class="field"><span>Strip</span><select id="spStrip">${[1,2,3,4,5,6,7,8].map(i => `<option value="${i}"${i === n ? " selected" : ""}>Strip ${i}${getStrip(i) ? " · " + esc(stripName(i)) : ""}</option>`).join("")}</select></label>` : ""}</div>
       <p class="hint">${HINT[act]}</p>
       ${act === "ask_claude" ? `<div class="fieldrow"><label class="field"><span>Ask in</span><select id="askApp">${[["same", "Always the same chat"], ["chat", "A new chat every time"], ["code", "A new Claude Code session"], ["current", "Whatever is open in Claude"]].map(([v, t]) => `<option value="${v}"${v === (a?.app || "same") ? " selected" : ""}>${t}</option>`).join("")}</select></label>
-        <label class="field"><span>Claude answers</span><select id="askSpeak"><option value="0"${a?.speak ? "" : " selected"}>In the chat</option><option value="1"${a?.speak ? " selected" : ""}>In the chat and out loud</option></select></label>
-        <label class="field"><span>While it listens</span><select id="askQuiet"><option value="1"${a?.mute_speakers === false ? "" : " selected"}>Mute the speakers</option><option value="0"${a?.mute_speakers === false ? " selected" : ""}>Leave the sound on</option></select></label></div>
+        <label class="field"><span>Claude answers</span><select id="askSpeak"><option value="0"${askAll(a).speak ? "" : " selected"}>In the chat</option><option value="1"${askAll(a).speak ? " selected" : ""}>In the chat and out loud</option></select></label>
+        <label class="field"><span>While it listens</span><select id="askQuiet">${[["1", "Mute the speakers"], [String(askAll(a).speaker_volume || 20), `Turn the speakers down to ${askAll(a).speaker_volume || 20}%`], ["0", "Leave the sound on"]].map(([v, t]) => `<option value="${v}"${v === (askAll(a).mute_speakers === false ? "0" : String(askAll(a).speaker_volume || 1)) ? " selected" : ""}>${t}</option>`).join("")}</select></label></div>
+        <p class="hint">"Ask in" is only for this button. The other two count for every ask button and for "hey Claude", like everything in the Voice tab.</p>
         ${(a?.app || "same") === "same" ? `<p class="hint">${live?.ask_chat ? `Questions go to "${esc(live.ask_chat.title || live.ask_chat.id)}".` : "The next question starts a new chat, and later ones stay in it."} ${live?.ask_chat ? `<button type="button" class="chip" id="askNew">Start a new chat next time</button>` : ""}</p>` : ""}` : ""}
       ${act === "output_cycle" ? outputPicker(a) : ""}`;
   } else if (tab === "pick_tab") {
@@ -651,8 +669,8 @@ function wireEditor() {
     };
     if (q("#askApp")) q("#askApp").onchange = () => { setAction(selected, { ...get(selected), action: "ask_claude", app: q("#askApp").value }); renderEditor(); };
     if (q("#askNew")) q("#askNew").onclick = async () => { await api("/api/ask/new", { method: "POST", body: "{}" }); if (live) live.ask_chat = null; renderEditor(); };
-    if (q("#askSpeak")) q("#askSpeak").onchange = () => { const { speak, ...rest } = get(selected); setAction(selected, q("#askSpeak").value === "1" ? { ...rest, speak: true } : rest); renderEditor(); };
-    if (q("#askQuiet")) q("#askQuiet").onchange = () => { const { mute_speakers, ...rest } = get(selected); setAction(selected, q("#askQuiet").value === "1" ? rest : { ...rest, mute_speakers: false }); renderEditor(); };
+    if (q("#askSpeak")) q("#askSpeak").onchange = () => { setAsk({ speak: q("#askSpeak").value === "1" || undefined }); renderEditor(); };
+    if (q("#askQuiet")) q("#askQuiet").onchange = () => { const v = q("#askQuiet").value; setAsk({ mute_speakers: v === "0" ? false : undefined, speaker_volume: +v > 1 ? +v : undefined }); renderEditor(); };
     q("#spAction").onchange = save; if (q("#spStrip")) q("#spStrip").onchange = save;
   }
   ed.querySelectorAll("[data-outdev]").forEach(cb => cb.onchange = () => {
@@ -810,13 +828,14 @@ document.getElementById("btnResetYes").onclick = () => {
 };
 
 /* ---------- nav ---------- */
-const TITLES = { mapping: "Mapping", config: "Config file", connection: "Connection" };
+const TITLES = { mapping: "Mapping", voice: "Voice", config: "Config file", connection: "Connection" };
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
   const v = b.dataset.view;
   document.querySelectorAll("[data-view]").forEach(x => x.setAttribute("aria-current", String(x === b)));
   for (const k of Object.keys(TITLES)) document.getElementById("view-" + k).hidden = k !== v;
   document.getElementById("viewTitle").textContent = TITLES[v];
   currentView = v;
+  document.dispatchEvent(new CustomEvent("smc-view", { detail: v }));
 });
 
 /* ---------- connection settings ---------- */
@@ -863,6 +882,7 @@ async function loadFromPC() {
     banner(problems.length ? `Loaded, but skipped ${problems.length} line(s) it couldn't read: ${problems.slice(0, 3).join("; ")}` : "", problems.length ? "bad" : "");
     suppressSave = true; changed(); suppressSave = false;
     renderEditor();
+    document.dispatchEvent(new CustomEvent("smc-config"));
   } catch (e) {
     conn = "offline";
     status("bad", "Bridge not running", `Can't reach the bridge: ${e.message}`);
@@ -897,7 +917,7 @@ function startLive() {
   try { es = new EventSource("/api/events"); } catch { return; }
   es.addEventListener("status", ev => {
     let data; try { data = JSON.parse(ev.data); } catch { return; }
-    const fresh = !live || JSON.stringify([data.strips, data.leds, data.knob_leds, data.soloed, data.paused, data.light, data.output, data.light_enabled]) !== JSON.stringify([live.strips, live.leds, live.knob_leds, live.soloed, live.paused, live.light, live.output, live.light_enabled]);
+    const fresh = !live || JSON.stringify([data.strips, data.leds, data.knob_leds, data.soloed, data.paused, data.light, data.output, data.light_enabled, data.wake_enabled, data.ask_keep]) !== JSON.stringify([live.strips, live.leds, live.knob_leds, live.soloed, live.paused, live.light, live.output, live.light_enabled, live.wake_enabled, live.ask_keep]);
     const other = JSON.stringify([data.monitors, data.sessions, data.chrome]) !== JSON.stringify([live?.monitors, live?.sessions, live?.chrome]);
     live = data;
     if (conn !== "ok") loadFromPC();
@@ -908,7 +928,9 @@ function startLive() {
     renderBattery();
     renderConnMode();
     renderOutput();
+    renderWake();
     renderBrightness();
+    document.dispatchEvent(new CustomEvent("smc-live"));
   });
   es.addEventListener("reload", () => {
     try { sessionStorage.setItem("smc-ui", JSON.stringify({ selected, view: currentView })); } catch {}
@@ -945,6 +967,19 @@ ed.addEventListener("input", e => {
   volTimer = setTimeout(() => api("/api/volume", { method: "POST", body: JSON.stringify({ strip: stripN(selected), volume: v }) }).catch(err => toast(err.message)), 60);
 });
 
+
+// "Hey Claude" switch, applied straight away
+const wakeEl = document.getElementById("wakeSwitch");
+function renderWake() {
+  wakeEl.hidden = !live || live.wake_enabled == null;
+  wakeEl.setAttribute("aria-checked", String(!!live?.wake_enabled));
+}
+wakeEl.addEventListener("click", async () => {
+  const on = wakeEl.getAttribute("aria-checked") !== "true";
+  wakeEl.setAttribute("aria-checked", String(on));
+  try { await api("/api/wake", { method: "POST", body: JSON.stringify({ enabled: on }) }); }
+  catch (err) { renderWake(); toast(err.message); }
+});
 
 // Auto / USB / Bluetooth switch. Applied straight away through /api/config/patch (even with auto-save off);
 // the green dot marks the link actually in use.
@@ -1120,6 +1155,9 @@ document.getElementById("btnLog").onclick = async () => {
   try { const { lines } = await api("/api/log?lines=60"); box.textContent = lines.join("\n"); box.hidden = false; box.scrollTop = box.scrollHeight; }
   catch (e) { toast(e.message); }
 };
+
+/* ---------- for voice.js ---------- */
+window.SMC = { api, esc, toast, select, changed, legend, get cfg() { return cfg; }, get live() { return live; }, get selected() { return selected; }, get view() { return currentView; }, controls: C, editor: ed, editorHome: ed.parentNode, editorNext: ed.nextElementSibling };
 
 /* ---------- boot ---------- */
 buildDevice(); portIn.value = cfg.device?.port_match || "SMC-Mixer";

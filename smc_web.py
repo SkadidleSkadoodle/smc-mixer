@@ -17,7 +17,7 @@ API (JSON):
 Only answers requests addressed to 127.0.0.1/localhost, and changes need the X-SMC header, so web pages
 in your browser can't reach in.
 """
-import json, os, queue, sys, threading, time, mimetypes
+import html, json, os, queue, sys, threading, time, mimetypes
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -143,6 +143,12 @@ def make_handler(api):
             if p == "/api/config":
                 with open(api.b.CFG_PATH, encoding="utf-8") as f:
                     return self._json(200, {"text": f.read(), "path": api.b.CFG_PATH})
+            if p == "/spotify/callback":                          # Spotify's login page sends you back here
+                try: api.b.quick.spotify.finish({k: v[0] for k, v in parse_qs(u.query).items()}); head, text = "Spotify is connected", "You can close this page."
+                except Exception as e: head, text = "Spotify isn't connected", str(e)
+                return self._send(200, f"<!doctype html><meta charset=utf-8><title>SMC Mixer</title><body style='font:18px system-ui;background:#17181b;color:#eee;display:grid;place-content:center;height:90vh;text-align:center'><h1>{html.escape(head)}</h1><p>{html.escape(text)}</p>".encode(), "text/html; charset=utf-8")
+            if p == "/api/voice":
+                return self._json(200, api.b.voice.info())
             if p == "/api/log":
                 try: n = int(parse_qs(u.query).get("lines", ["60"])[0])
                 except ValueError: n = 60
@@ -174,6 +180,12 @@ def make_handler(api):
 
         def do_POST(self):
             if not (self._host_ok() and self._write_ok()): return
+            slow = {                                              # over the internet: on this thread, not the bridge's
+                "/api/spotify/connect": lambda d: {"url": api.b.quick.spotify.begin(d.get("client_id", ""))},
+                "/api/spotify/disconnect": lambda d: api.b.quick.spotify.forget(),
+                "/api/spotify": lambda d: api.b.quick.spotify.do(d),
+            }.get(urlparse(self.path).path)
+            if slow: return self._run(slow, False)
             routes = {
                 "/api/config/patch": lambda d: api.b.api_patch_config(d.get("section"), d.get("key"), d.get("value")),
                 "/api/volume": lambda d: api.b.api_set_volume(int(d["strip"]), float(d["volume"])),
@@ -184,6 +196,16 @@ def make_handler(api):
                 "/api/reset": lambda d: api.b.api_reset(),
                 "/api/speak": lambda d: api.b.api_speak(d.get("text", ""), bool(d.get("stop"))),
                 "/api/ask/new": lambda d: api.b.api_ask_new(),
+                "/api/ask/follow": lambda d: api.b.api_ask_follow(),
+                "/api/voice/try": lambda d: api.b.voice.attempt(d.get("text", ""), bool(d.get("run"))),
+                "/api/voice/model": lambda d: api.b.voice.get_model(d.get("name")),
+                "/api/voice/test": lambda d: api.b.api_voice_test(),
+                "/api/voice/snapshot": lambda d: api.b.quick.snapshot(),
+                "/api/voice/scene": lambda d: api.b.api_scene(d.get("key")),
+                "/api/voice/timer": lambda d: api.b.quick.cancel(d.get("cancel")),
+                "/api/ask/level": lambda d: api.b.api_ask_level(d.get("level", 30)),
+                "/api/play": lambda d: api.b.api_play(d.get("name", "")),
+                "/api/wake": lambda d: api.b.api_wake(bool(d.get("enabled", True))),
                 "/api/light/enabled": lambda d: api.b.api_light_enabled(bool(d.get("enabled", True))),
                 "/api/extension/reload": lambda d: api.b.api_reload_extension(),
             }
@@ -192,14 +214,15 @@ def make_handler(api):
                 return self._json(404, {"error": "not found"})
             self._run(fn)
 
-        def _run(self, fn):
+        def _run(self, fn, bridge=True):
             try:
                 d = self._body()
-                self._json(200, {"ok": True, "result": api.call(lambda: fn(d))})
+                self._json(200, {"ok": True, "result": api.call(lambda: fn(d)) if bridge else fn(d)})
             except (ValueError, KeyError, TypeError) as e:
                 self._json(400, {"ok": False, "error": str(e)})
             except Exception as e:
-                self._json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
+                if type(e).__name__ == "SpotifyError": self._json(400, {"ok": False, "error": str(e)})
+                else: self._json(500, {"ok": False, "error": f"{type(e).__name__}: {e}"})
 
         def _events(self):
             self.send_response(200)

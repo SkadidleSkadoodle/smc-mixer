@@ -18,6 +18,8 @@ CLAUDE.md explains how the pieces fit together.
 """
 import os, sys, re, time, json, ctypes, subprocess, logging, tomllib, threading, asyncio, collections, uuid, winreg
 from ctypes import wintypes
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")       # before numpy loads: its maths library otherwise starts a thread and
+                                                         # reserves 30 MB for every processor core (710 MB here), all unused
 
 import mido
 sys.coinit_flags = 0          # COINIT_MULTITHREADED: audio objects usable from any thread
@@ -196,6 +198,9 @@ def _endpoint(dev):
     iface = dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return iface.QueryInterface(IAudioEndpointVolume)
 
+# VB-CABLE carries the microphones to Claude (smc_mics.py): muting it or setting an app's level on it would silence them
+CABLE = re.compile(r"^CABLE\b|VB-Audio", re.I)
+
 class Audio:
     """Resolves a target string to a list of (key, kind, volume_obj). kind 'ep' = endpoint, 'app' = session.
     Scanning Windows for sessions and devices is slow (up to seconds), so it runs on its own thread and the
@@ -214,6 +219,7 @@ class Audio:
         self.default_id = None      # id of the current default output
         self._outputs = {}          # device id -> pycaw device (active outputs), for reading their app sessions
         self._rescan = False        # re-read the device list on the next scan
+        self._names = {}            # device id -> friendly name
         self._wake = threading.Event()
         self._scan(full=True)       # first scan before the bridge starts handling the mixer
         threading.Thread(target=self._loop, daemon=True, name="audio-scan").start()
@@ -222,24 +228,25 @@ class Audio:
         spk = mic = None
         default_id = self.default_id
         try:
-            d = AudioUtilities.GetSpeakers()
-            default_id = getattr(d, "id", None) or d.GetId()   # pycaw returns a wrapper with .id
+            # not AudioUtilities.GetSpeakers: that reads every property of the device, 75 ms of processor time each time
+            d = AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(0, 1)     # output, multimedia
+            default_id = d.GetId()
             spk = _endpoint(d)
         except Exception as e: log.warning("speaker endpoint: %s", e)
         try: mic = _endpoint(AudioUtilities.GetMicrophone())
         except Exception as e: log.warning("mic endpoint: %s", e)
         if full or self._rescan or default_id != self.default_id or not self._outputs:
+            if self._rescan: self._names = {}
             self._rescan = False
             devs, ids, outs = {}, {}, {}
             try:
-                try: lst = AudioUtilities.GetAllDevices(data_flow=0, device_state=1)   # active outputs only
-                except TypeError: lst = AudioUtilities.GetAllDevices()
-                for d in lst:
+                col = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)    # active outputs only
+                for i in range(col.GetCount()):
                     try:
-                        if str(d.state).endswith("Active") and d.id.startswith("{0.0.0."):
-                            devs[d.FriendlyName] = d.EndpointVolume
-                            ids[d.FriendlyName] = d.id
-                            outs[d.id] = d
+                        d = col.Item(i); dev_id = d.GetId()
+                        if dev_id not in self._names: self._names[dev_id] = AudioUtilities.CreateDevice(d).FriendlyName    # slow, so once
+                        name = self._names[dev_id]
+                        if not CABLE.search(name): devs[name], ids[name], outs[dev_id] = _endpoint(d), dev_id, d
                     except Exception:
                         pass
                 self.devices, self.device_ids, self._outputs = devs, ids, outs
@@ -249,7 +256,7 @@ class Audio:
         for dev_id, d in sorted(self._outputs.items(), key=lambda kv: kv[0] != default_id):
             try:
                 # a fresh session manager every time: a kept one doesn't reliably list sessions opened later
-                mgr = d._dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
+                mgr = d.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
                 en = mgr.GetSessionEnumerator()
                 for i in range(en.GetCount()):
                     ctl = en.GetSession(i)
@@ -389,10 +396,30 @@ class Smtc:
     def _run(self, coro, timeout=1.5):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
 
-    async def _session(self, app):
+    async def _manager(self):
         if self.mgr is None:
             from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as M
             self.mgr = await M.request_async()
+        return self.mgr
+
+    async def _pause_playing(self, skip):
+        out = []
+        for s in (await self._manager()).get_sessions():
+            aid = s.source_app_user_model_id or ""
+            if not aid or any(k in aid.lower() for k in skip): continue
+            if int(s.get_playback_info().playback_status) == 4 and await s.try_pause_async(): out.append(aid)
+        return out
+
+    def pause_playing(self, skip=()):
+        """Pause every app playing through Windows media controls, except names in skip. Returns their ids,
+        which command(id, "play") takes to resume them."""
+        self.ours = time.time()
+        try: return self._run(self._pause_playing(tuple(k.lower() for k in skip)), 2.5)
+        except Exception as e:
+            log.warning("pausing media apps: %s", e); return []
+
+    async def _session(self, app):
+        await self._manager()
         want = app.lower().removesuffix(".exe")
         for s in self.mgr.get_sessions():
             if want in (s.source_app_user_model_id or "").lower():
@@ -411,13 +438,59 @@ class Smtc:
         s = await self._session(app)
         return None if not s else int(s.get_playback_info().playback_status) == 4
 
+    async def _now(self, app):
+        s = await self._session(app)
+        if not s: return None
+        p = await s.try_get_media_properties_async()
+        return {"title": p.title, "artist": p.artist, "album": p.album_title, "playing": int(s.get_playback_info().playback_status) == 4}
+
+    def now(self, app):
+        """What app has on, as Windows knows it: title, artist, album, playing. None = nothing, or no answer."""
+        try: return self._run(self._now(app))
+        except Exception as e: log.debug("media now %s: %s", app, e); return None
+
+    ours = 0.0                                               # when the bridge itself last told an app to play or pause
     def command(self, app, key):
+        self.ours = time.time()
         try:
             ok = self._run(self._cmd(app, key))
             if not ok: log.info("media %s -> %s: app not playing media or refused", key, app)
             return ok
         except Exception as e:
             log.warning("media %s -> %s: %s", key, app, e); return False
+
+    # ----- moving through a song -----
+    ahead, seeking, at = 0.0, False, None                    # s still to move; a move is running; (app, position, when) of the last one
+
+    def seek(self, app, secs):
+        """Move secs forward (or back) in what app is playing. Returns at once: clicks that come in quickly are added up."""
+        self.loop.call_soon_threadsafe(self._seek_add, app, secs)
+
+    def _seek_add(self, app, secs):
+        self.ahead += secs
+        if not self.seeking: self.seeking = True; self._seek_task = self.loop.create_task(self._seek(app))
+
+    @staticmethod
+    def song_pos(pos, end, age, playing, move):
+        """Where to go: pos is where the app was age s ago, and apps only report that now and then."""
+        return max(0.0, min(pos + (age if playing else 0.0) + move, max(0.0, end - 1.0)))
+
+    async def _seek(self, app):
+        try:
+            while self.ahead:
+                await asyncio.sleep(0.12)
+                move, self.ahead = self.ahead, 0.0
+                s = await self._session(app)
+                if not s or not s.get_playback_info().controls.is_playback_position_enabled: log.info("seek in %s: it isn't playing, or doesn't allow it", app); return
+                t, playing, now = s.get_timeline_properties(), int(s.get_playback_info().playback_status) == 4, time.time()
+                pos, when, end = t.position.total_seconds(), t.last_updated_time.timestamp(), t.end_time.total_seconds()
+                # right after a move the app still reports the old place
+                if self.at and self.at[0] == app and self.at[3] == end and now - self.at[2] < 2 and when < self.at[2] + 0.5: pos, when = self.at[1], self.at[2]
+                to = self.song_pos(pos, end, max(0.0, now - when), playing, move)
+                if not await s.try_change_playback_position_async(int(to * 10_000_000)): log.info("seek in %s: refused", app); return
+                self.at = (app, to, time.time(), end)
+        except Exception as e: log.warning("seek in %s: %s", app, e)
+        finally: self.seeking, self.ahead = False, 0.0
 
     def playing(self, app):
         try: return self._run(self._playing(app), 1.0)
@@ -426,6 +499,13 @@ class Smtc:
 smtc = Smtc()
 import smc_speak                                     # reads Claude's answers out loud
 import smc_ask                                       # hold-to-talk button for the Claude app
+import smc_follow
+import smc_wake
+import smc_taps                                      # two double taps on the headphones
+import smc_commands                                  # "hey Claude, pause": what the mixer does itself
+import smc_spotify_api                               # Spotify's own web API, once connected
+import smc_voice                                     # the Launcher's Voice tab
+import smc_chirp                                     # audio cue when Claude starts / stops listening
 import smc_ble                                       # Bluetooth MIDI + battery (shares the Smtc event loop)
 
 def media_to(key, app=None):
@@ -915,7 +995,34 @@ class DesktopReset:
             self.busy = False
             comtypes.CoUninitialize()
 
+class WakeCommand:
+    """What smc_wake asks after the wake words; runs on its thread."""
+    def __init__(self, b): self.b = b
+    def __eq__(self, o): return isinstance(o, WakeCommand)
+    def hint(self): return self.b.quick.hint()
+    def __call__(self, text, over):
+        q = self.b.quick
+        if not text:
+            log.info("hey Claude: nothing was said after it")
+            try: self.b.api.call(self.b.end_early)
+            except Exception as e: log.warning("hey Claude, turning the sound back up: %s", e)
+            smc_chirp.play("cancel"); return "done"
+        cmd = q.parse(text)
+        if cmd and over:
+            try: self.b.api.call(lambda: (self.b.end_early(), q.run(cmd)))
+            except Exception as e: log.warning("quick command %s: %s", cmd[0], e); smc_chirp.play("error")
+            return "done"
+        return "more" if cmd or smc_commands.could(text, q.scenes()) else "ask"
+
 # ---------- bridge ----------
+def share_ask(cfg):
+    """[voice] holds the settings of every ask_claude button ("hey Claude" and replies borrow them too). A button only
+    needs its own app; anything else set on a button itself wins for that button."""
+    for a in (cfg.get("buttons") or {}).values():
+        if isinstance(a, dict) and a.get("action") == "ask_claude":
+            for k, v in (cfg.get("voice") or {}).items():
+                if v != "" and k not in ("action", "hold"): a.setdefault(k, v)
+
 class Bridge:
     def __init__(self, learn=False):
         self.learn = learn
@@ -930,6 +1037,7 @@ class Bridge:
         self._zombies = []                                   # USB ports whose device vanished (never closed, see close_ports)
         self.strips, self.ents = {}, {}
         self.state_dirty, self.state_t = False, 0
+        self.wake, self.wake_cfg, self.woke = None, {}, False # "hey Claude": listener, its settings; it started this question
         self.last_status = None
         self.status_snapshot, self.status_due, self.status_t = None, False, 0
         self.restart_pending = False
@@ -943,6 +1051,8 @@ class Bridge:
         except Exception:
             saved = {}
         self.saved_picked = {int(k): v for k, v in saved.get("picked", {}).items()}
+        self.quick, self.voice = smc_commands.Quick(self, brightness, smtc, saved.get("timers") or [], smc_spotify_api.Spotify(local=lambda: smtc.now("Spotify.exe"))), smc_voice.Voice(self)
+        self.wake_enabled, self.wake_mode = bool(saved.get("wake_enabled", False)), saved.get("wake_mode")   # see start_wake
         self.light_enabled = bool(saved.get("light_enabled", True))   # the Claude light feature, switched by a button
         self.toggle_anim = None                              # (start time, pattern) flashed on the toggle button
         self.anims = {}                                      # note -> (start time, pattern): feedback flashes
@@ -959,12 +1069,45 @@ class Bridge:
         self.ask = smc_ask.AskClaude(smc_ask.Windows(pid_exe))   # hold a button, ask Claude out loud
         c = saved.get("ask_chat")
         if isinstance(c, dict) and smc_ask.CHAT_ID.fullmatch(str(c.get("id"))): self.ask.chat = c
+        self.ask.follow_code = bool(saved.get("ask_follow_code"))     # R7 keeps following a Code session after a restart
+        if isinstance(saved.get("ask_sent_new"), (int, float)): self.ask.sent_new = float(saved["ask_sent_new"])
         self.ask.on_chat = lambda: setattr(self, "state_dirty", True)
+        self.ask.desk.on_mic = lambda: setattr(self, "state_dirty", True)
+        mb = saved.get("mic_back")
+        if isinstance(mb, dict) and mb.get("to") and isinstance(mb.get("was"), dict):      # died mid-question on the headphones' mic
+            self.ask.desk.swapped = mb; self.ask.desk.mic_back()
         self.ask_quiet_on = True                              # this question mutes the speakers while it listens
         self.ask_quiet_done, self.ask_learn_t = False, 0
+        self.ask_chirp, self.ask_heard = True, False          # play a cue when listening starts / stops
+        self.ask_pause, self.ask_paused = True, None          # pause non-live media while listening; what was paused
+        self.ask_quiet_at, self.ask_stop_chirp_at = 0.0, 0.0  # mute after the start cue; stop cue after unmuting
+        self.ask_level, self.ask_end_t, self.duck_until = None, 0.0, 0.0   # headphones' normal volume; when listening last ended; turn them up then
+        self.ask_hp, self.cue_was, self.ask_cue_at = False, None, 0.0      # sound is on headphones; their volume before a cue; start cue due
+        k = saved.get("ask_keep")                            # % of the volume that stays while you talk, set with a knob; None = the buttons' settings
+        self.ask_keep, self.preview_until = k if isinstance(k, (int, float)) else None, 0.0
+        self.early_go, self.early_at, self.early_until = None, 0.0, 0.0      # after "hey Claude": settings to turn the sound down with, when, and until when
+        self.ask_duck = 0                                     # how much quieter headphones get while Claude listens (0-1)
+        self.ask_speaker_vol = 0                              # part of their volume speakers keep while Claude listens (0 = mute)
+        self.ducked = {k: v for k, v in (saved.get("ducked") or {}).items() if isinstance(v, list) and len(v) == 2}   # name -> [level before, level set]
         self.quieted = set(saved.get("quieted", []))         # outputs muted for a question, to be unmuted again
         self.speaker = smc_speak.Speaker()
-        self.ask_unmuted = False                              # the mic was muted before the question: mute it again after
+        self.speaker.hold = lambda: self.asking() or time.time() < self.speak_after
+        self.hp_ok, self.hp_used, self.hp_last, self.hp_look, self.hp_normal = False, time.time(), 0.0, 0.0, {}     # see drive_hp
+        self.taps_q, self.touched_t = None, 0.0
+        self.cue_go, self.cue_back = None, 0.0                # see drive_cue
+        self.taps = None if self.learn else smc_taps.Watch(smtc, self.taps_go, lambda: time.time() - max(self.touched_t, smtc.ours))
+        self.speak_after = 0.0                                # headphones need a moment to leave call mode
+        self.last_answer = str(saved.get("last_answer") or "")    # for the repeat_answer button
+        self.follow_go = None                                 # a voice answered: start a question with these microphones
+        self.follow, self.ask_drop_at = None, 0.0             # hands-free follow-up (trial); cancel cue due
+        self.ask_t0, self.ask_last = float("inf"), None       # when the ask button was last pressed; (its note, app) or None
+        th = saved.get("think")                              # the sent question Claude is thinking about, see think_start
+        self.think = th if isinstance(th, dict) and {"note", "app", "t", "code", "wait", "queued"} <= set(th) else None
+        # the last spoken question went to Claude Code; its answer was read out loud. Saved, so a restart in the
+        # middle of a question (Claude working on the bridge itself) doesn't forget it was a spoken one
+        self.voice_code, self.voice_done = bool(saved.get("voice_code", True)), bool(saved.get("voice_done", False))
+        self.voice_end = 0.0                                  # when a spoken question's "done" was last ignored
+        self.ask_unmuted = None                               # the mic was muted before the question: mute it again after
         self._norm_log = {}                                   # exe -> last time its Windows level was put back
 
     def load_cfg(self):
@@ -974,6 +1117,7 @@ class Bridge:
             with open(CFG_PATH, "rb") as f:
                 self.cfg = tomllib.load(f)
             self.cfg_mtime = m
+            share_ask(self.cfg)
             order = list((self.cfg.get("monitors") or {}).get("order") or [])
             if order != Screens.order:
                 Screens.order = order
@@ -1379,6 +1523,7 @@ class Bridge:
                 self.led(note, self.pick_strip_n(name, a) in self.soloed)
             elif act == "headphones_or_mute":               # feedback flashes only, dark otherwise
                 self.led(note, False)
+            elif act == "wake_toggle": self.led(note, False)     # feedback flashes only
             elif act == "status_light_toggle":
                 self.led(note, self.toggle_led_on())         # dark except for the short on/off flash
             elif act == "pause":
@@ -1561,6 +1706,60 @@ class Bridge:
         self.anims[note] = (time.time(), pattern)
         self.drive_anims()
 
+    # ----- the ask button pulses slowly while Claude thinks (the LEDs are on/off only, so it can't fade) -----
+    PULSE, CODE_MAX, CHAT_MAX, NO_SIGN = 1.5, 1800, 300, 30    # s lit and s dark; longest pulse; new Code session that never started
+
+    def think_start(self, code=False):
+        """A question was sent. code: Claude Code's hook confirmed it; then its "done" ends the pulse. Normal chats
+        have no hooks: there it runs from sending until the spoken answer starts."""
+        if not self.ask_last: return
+        note, app = self.ask_last
+        if code and app in ("chat", "same"): return          # that "off" came from some other Code session
+        if self.think and not code: return
+        self.think = {"note": note, "app": app, "t": time.time(), "code": code, "wait": False, "queued": False}
+        self.state_dirty = True
+
+    def think_stop(self, why=None):
+        if not self.think: return
+        note, self.think, self.state_dirty = self.think["note"], None, True
+        if why: log.info("Claude thinking light: off, %s", why)
+        if note != self.ask.note and note not in self.anims: self.led(note, False)
+
+    def think_hook(self, state):
+        """What Claude Code's hooks say about the question."""
+        th = self.think
+        if state == "off":
+            if th and th["wait"]: th["wait"] = False; th["t"] = time.time()          # you answered its question
+            elif time.time() - self.ask.sent_t < self.ASK_STARTS: self.think_start(code=True)
+            elif th and th["queued"]: self.voice_code = True; self.think_start(code=True)
+        elif th and state == "waiting": th["wait"] = th["code"]                      # it's your turn, so it isn't thinking
+        elif th and state == "done":
+            if th["code"]: self.think_stop()
+            else: th["queued"] = th["app"] in ("code", "current")                    # an earlier turn ended, this one is next
+        self.state_dirty = True
+
+    def drive_think(self):
+        th = self.think
+        if not th: return
+        dt = time.time() - th["t"]
+        if th["app"] == "code" and not th["code"] and dt > self.NO_SIGN: return self.think_stop("Claude Code never started on the question")
+        if dt > (self.CODE_MAX if th["code"] else self.CHAT_MAX): return self.think_stop("no sign of an answer for too long")
+        note = th["note"]
+        if note == self.ask.note or note in self.anims: return
+        a = self.cfg.get("buttons", {}).get(next((n for n, k in NAME_TO_NOTE.items() if k == note), ""), {})
+        if a.get("speak_light") and self.speaker.talking: return                     # solid while the answer is read out
+        self.led(note, not th["wait"] and int(dt / self.PULSE) % 2 == 0)
+
+    def drive_speak_light(self):
+        """An ask_claude button with speak_light = true is lit exactly while an answer is being read out loud."""
+        on = bool(self.speaker.talking) and not self.notice  # "Listening for ... is on" isn't an answer
+        for name, a in self.cfg.get("buttons", {}).items():
+            note = NAME_TO_NOTE.get(name)
+            if note is None or a.get("action") != "ask_claude" or not a.get("speak_light"): continue
+            if note == self.ask.note or note in self.anims: continue      # showing its own question right now
+            if not on and self.think and self.think["note"] == note: continue        # pulsing
+            self.led(note, on)
+
     def drive_anims(self):
         now = time.time()
         for note, (t0, pattern) in list(self.anims.items()):
@@ -1608,6 +1807,10 @@ class Bridge:
                     mons = [int(m.group(1))] if m else None
                 brightness.step(round(d * float(kb.get("step", 2))), mons)
                 return
+            if isinstance(kb, dict) and kb.get("action") == "ask_level": return self.turn_keep(d * float(kb.get("step", 5)))
+            if isinstance(kb, dict) and kb.get("action") == "seek":       # the fader keeps the volume, the knob moves through the song
+                smtc.seek(kb.get("app", "Spotify.exe"), d * float(kb.get("step", 5)))
+                return
             step = float(self.strip_cfg(idx).get("step", 0.01))
             for e in self.strip_ents(st):
                 cur = e.vol if e.kind == "tab" else self.ent_get(e)
@@ -1633,6 +1836,7 @@ class Bridge:
                   "lock": ["rundll32.exe", "user32.dll,LockWorkStation"]}
 
     def on_button(self, note, down):
+        self.touched_t = time.time()
         name = NOTES.get(note, f"note{note}")
         if self.learn:
             if down: print(name)
@@ -1640,7 +1844,9 @@ class Bridge:
         a = self.cfg.get("buttons", {}).get(name, {})
         if a.get("action") == "ask_claude":                   # needs the release too
             if down: self.ask_press(note, a)
-            elif note == self.ask.note: self.ask.release()
+            elif note == self.ask.note and self.ask.release():       # tapped again before it was sent: cancelled
+                log.info("ask claude: cancelled before it was sent")
+                if self.ask_chirp: self.ask_drop_at = time.time() + (0.45 if self.ask_heard else 0.05)    # after the stop cue
             return
         hold = a.get("hold")
         if isinstance(hold, dict) and hold.get("action"):
@@ -1658,19 +1864,112 @@ class Bridge:
         if not down: return
         self.do_button(name, note, a)
 
-    def ask_press(self, note, a):
+    def ask_press(self, note, a, given=None):
         self.speaker.stop()                                  # pressing it also cuts off the last answer
-        if not self.ask.press(note, a): return               # still busy with the last question
-        self.ask_quiet_on = a.get("mute_speakers", True) is not False
+        if self.follow and given is None and not self.ask.hands_free(): self.follow.stop()
+        if not (self.ask.press(note, a, given) if given else self.ask.press(note, a)):                      # still busy with the last question
+            if note == self.ask.note: self.ask.again()       # before it was sent: a tap cancels it, holding records on
+            return
+        self.woke = bool(a.get("how"))
+        self.voice_code = self.voice_done = False; self.state_dirty = True
+        self.think_stop(); self.ask_t0 = time.time()
+        self.ask_last = (note, a.get("app", "same")) if a.get("think_light", True) is not False else None
+        if self.light == "done": self.set_light("off")       # asking the next thing: the last one has been seen
+        self.end_preview(); self.quick.quiet()               # the normal volume is read next
+        self.ask_sound(a); hp = self.ask_hp
+        self.ask_pause = a.get("pause_media", not hp and not self.ask_speaker_vol and self.ask_keep is None) is not False
         try:
-            if self.audio.get_mute("mic"):
-                self.audio.set_mute("mic", False); self.ask_unmuted = True
+            mic = self.audio.mic                             # kept: the default can be the headphones' by the time it's muted again
+            if mic and mic.GetMute(): mic.SetMute(0, None); self.ask_unmuted = mic
         except Exception as e: log.warning("ask claude, unmuting the mic: %s", e)
+
+    def ask_sound(self, a):
+        """How far each output goes down for a question, from the button's settings and the knob."""
+        hp = bool(smc_ask.HEADPHONES.search(self.current_output(ask=False) or ""))
+        self.ask_hp = hp
+        self.ask_duck = max(0, min(100, a.get("duck", 70))) / 100 if hp else 0
+        if hp and time.time() - self.ask_end_t > 8 and self.current_output(ask=False) not in self.ducked:   # already down since the wake words; sooner, Bluetooth headphones can still be in call mode
+            try: self.ask_level = self.hp_normal.get(self.current_output(ask=False)) if self.hp_call() else self.audio.devices[self.current_output(ask=False)].GetMasterVolumeLevelScalar()
+            except Exception as e: self.ask_level = None; log.debug("ask claude, headphones' volume: %s", e)
+        self.ask_quiet_on = a.get("mute_speakers", True) is not False
+        self.ask_chirp = a.get("chirp", True) is not False
+        self.ask_speaker_vol = max(0, min(100, a.get("speaker_volume", 0))) / 100
+        # on headphones nothing reaches the microphone, so it only gets quieter (duck) and keeps playing; same for
+        # speakers that are turned down instead of muted
+        if self.ask_keep is not None: self.ask_duck, self.ask_speaker_vol = (1 - self.ask_keep / 100 if hp else 0), self.ask_keep / 100
+
+    HP_REST = 15.0                                           # s without sound before the headphones' microphone is opened
+    def drive_hp(self, now):
+        """Whether "hey Claude" may listen through the headphones' microphone ([wake] headphones = false: never). An open
+        one puts Bluetooth headphones in call mode, with poor sound and a volume of its own, so not while they play
+        anything or an answer is on its way to them. With the sound on speakers it's always fine."""
+        if (self.wake and self.wake.hp) or (self.follow and getattr(self.follow, "hp", False)): self.hp_last = now
+        if now < self.hp_look: return
+        self.hp_look = now + 0.5
+        out = self.current_output(ask=False) or ""
+        on_hp = bool(smc_ask.HEADPHONES.search(out))
+        if on_hp:
+            if self.think or self.asking() or self.speaker.busy() or (self.follow and self.follow.thread.is_alive()) or self.hp_playing(): self.hp_used = now
+            if max(self.hp_last, self.ask_end_t) + 8 < now and not self.asking() and out not in self.ducked and not self.cue_was:
+                try: self.hp_normal[out] = self.audio.devices[out].GetMasterVolumeLevelScalar()
+                except Exception as e: log.debug("headphones' normal volume: %s", e)
+        self.hp_ok = (self.cfg.get("wake") or {}).get("headphones", True) is not False and (not on_hp or now - self.hp_used > self.HP_REST)
+
+    def hp_playing(self):
+        for exe, pid, s in self.audio.sessions:
+            try:
+                if s.on_default and s.State == 1: return True
+            except Exception: pass                           # it just closed
+        return False
+
+    def hp_call(self):
+        """The sound is on headphones that "hey Claude" holds, or held a moment ago, in call mode."""
+        return bool(time.time() - self.hp_last < 8 and smc_ask.HEADPHONES.search(self.current_output(ask=False) or ""))
+
+    def drive_cue(self, now):
+        """The cues of a reply on headphones: in call mode they have their own, far lower volume, so put it up meanwhile."""
+        kind, self.cue_go = self.cue_go, None
+        if kind:
+            if not self.asking():
+                self.ask_hp, self.ask_level = True, self.hp_normal.get(self.current_output(ask=False))
+                self.cue_volume(True); self.cue_back = now + 1.1
+            smc_chirp.play(kind)
+        if self.cue_back and now >= self.cue_back and not self.asking() and not self.follow_go:
+            self.cue_back = 0.0
+            if self.cue_was: self.cue_volume(False)
+
+    def drive_early(self, now):
+        """After "hey Claude" the sound goes down with the chirp, not only once Claude is recording seconds later."""
+        a, self.early_go = self.early_go, None
+        if a:
+            self.end_preview(); self.ask_sound(a)
+            if a.get("late_chirp"): self.cue_volume(True); smc_chirp.play("start")
+            # just late enough to hear the chirp; Bluetooth headphones play it 0.3 s late
+            self.early_at = now + (0 if not self.ask_chirp else 0.5 if self.ask_hp else 0.16)
+            self.early_until = now + (self.wake.FIRST if self.wake else 7) + 12      # normally ended long before
+        if self.early_at and now >= self.early_at:
+            self.early_at = 0.0
+            if self.ask_quiet_on: self.ask_quiet_done = True; self.quiet_speakers(True); self.duck_headphones(True)
+
+    def end_early(self):
+        """It was a quick command, or nothing was said: the normal volume is back before anything else happens."""
+        self.early_go, self.early_at, self.early_until = None, 0.0, 0.0
+        if self.cue_was and not self.ask_heard: self.cue_volume(False)
+        if self.ask_heard: return                            # a question with a button is already on
+        self.ask_quiet_done = False
+        if self.quieted: self.quiet_speakers(False)
+        if self.ducked: self.unduck(list(self.ducked))
+
+    def asking(self):
+        """A question is being asked, or the sound it turned down isn't back yet. An answer that starts now would be
+        heard by the microphones and change the same volumes (Dec 12 2026)."""
+        return self.ask.state in ("opening", "listening") or self.ask.held_t is not None or time.time() - self.ask_end_t < 1.2
 
     def quiet_speakers(self, on):
         """Mute every output except headphones while Claude listens, so the mic only hears you. Outputs you had
         already muted are left alone. What was muted is saved at once, so a crash can't leave it that way."""
         before = set(self.quieted)
+        if on and self.ask_speaker_vol: self.duck_speakers(); return
         if on:
             for name, ep in list(self.audio.devices.items()):
                 if name in self.quieted or re.search(r"head(phone|set)|earbud", name, re.I): continue
@@ -1685,20 +1984,185 @@ class Bridge:
                 except Exception as e: log.debug("ask claude, unmuting %s: %s", name, e)
         if self.quieted != before: self.save_state(); self.status_due = True
 
+    def duck_speakers(self):
+        """speaker_volume: turn every output except headphones down to that part of its volume, instead of muting it."""
+        before = len(self.ducked)
+        for name, ep in list(self.audio.devices.items()):
+            if name in self.ducked or smc_ask.HEADPHONES.search(name): continue
+            try:
+                if ep.GetMute(): continue
+                was = ep.GetMasterVolumeLevelScalar()
+                ep.SetMasterVolumeLevelScalar(was * self.ask_speaker_vol, None)
+                self.ducked[name] = [was, ep.GetMasterVolumeLevelScalar()]
+                if name == self.current_output(ask=False): log.info("ask claude: %s down to %d%% (normally %d%%)", name, round(self.ducked[name][1] * 100), round(was * 100))
+            except Exception as e: log.warning("ask claude, turning %s down: %s", name, e)
+        if len(self.ducked) != before: self.save_state(); self.status_due = True
+
+    KEEP = 30                                                # % while nothing was set with the knob
+    def turn_keep(self, d):
+        """A knob with action ask_level: how much of the sound stays while you talk to Claude, 0-100%. Heard at once
+        during a question; otherwise the output drops to that level for a moment, so you can hear what you're setting."""
+        self.ask_keep = max(0, min(100, (self.KEEP if self.ask_keep is None else self.ask_keep) + d))
+        self.state_dirty = self.status_due = True
+        now, keep = time.time(), self.ask_keep / 100
+        if self.ask_quiet_done:                              # you're talking right now
+            self.ask_duck, self.ask_speaker_vol = (1 - keep if self.ask_hp else 0), keep
+            if self.quieted and keep: self.quiet_speakers(False)
+            for name in list(self.ducked): self.relevel(name, self.ask_level if self.ask_hp and self.ask_level is not None and smc_ask.HEADPHONES.search(name) else self.ducked[name][0])
+            if self.ask_quiet_on: self.quiet_speakers(True); self.duck_headphones(True)
+        elif not (self.wake_busy() or self.speaker.talking or self.cue_was or now < self.duck_until):
+            name = self.current_output(ask=False); ep = self.audio.devices.get(name)
+            try:
+                if ep is None or ep.GetMute(): return
+                new = name not in self.ducked
+                if new: self.ducked[name] = [ep.GetMasterVolumeLevelScalar()] * 2
+                self.relevel(name, self.ducked[name][0]); self.preview_until = now + 1.5
+                if new: self.save_state()                    # a crash can't leave it turned down
+            except Exception as e: log.warning("sound while you talk, trying it on %s: %s", name, e)
+
+    def relevel(self, name, normal):
+        ep = self.audio.devices.get(name)
+        if ep is None: return
+        ep.SetMasterVolumeLevelScalar(normal * self.ask_keep / 100, None)
+        self.ducked[name][1] = ep.GetMasterVolumeLevelScalar()
+
+    def duck_level(self, now):
+        return (now if self.ask_level is None else self.ask_level) * (1 - self.ask_duck)
+
+    def headphones(self):
+        name = self.current_output(ask=False)
+        return (name, self.audio.devices.get(name)) if self.ask_hp else (name, None)
+
+    def cue_volume(self, on):
+        """Play a cue at the headphones' normal volume: in call mode, or turned down, it's too quiet to hear."""
+        name, ep = self.headphones()
+        try:
+            if on:
+                if ep is None or self.ask_level is None: return
+                now = ep.GetMasterVolumeLevelScalar()
+                if name in self.ducked:                      # listening is over: this replaces turning them back up
+                    was, low = self.ducked.pop(name); self.save_state()
+                    if abs(now - low) >= 0.03: return        # changed meanwhile: that wins
+                else: was = now
+                self.cue_was = [name, was]
+                if now < self.ask_level - 0.02: ep.SetMasterVolumeLevelScalar(self.ask_level, None)
+            elif self.cue_was:
+                (n, was), self.cue_was = self.cue_was, None
+                if n == name and ep and abs(ep.GetMasterVolumeLevelScalar() - self.ask_level) < 0.03: ep.SetMasterVolumeLevelScalar(was, None)
+        except Exception as e: log.warning("ask claude, cue volume on %s: %s", name, e)
+
+    def duck_headphones(self, on):
+        """Turn the headphones down while Claude listens and back up after. A volume changed meanwhile wins.
+        Windows keeps a second volume for Bluetooth headphones in call mode (their microphone open), which can be far
+        lower: 7% next to 82% on the WH-1000XM4. So it's the normal volume, read before the question, that counts."""
+        if on:
+            name, ep = self.headphones()
+            if not self.ask_duck or ep is None or name in self.ducked: self.cue_volume(False); return
+            try:
+                was = self.cue_was[1] if self.cue_was and self.cue_was[0] == name else ep.GetMasterVolumeLevelScalar()
+                ep.SetMasterVolumeLevelScalar(self.duck_level(was), None)
+                self.cue_was = None
+                self.ducked[name] = [was, ep.GetMasterVolumeLevelScalar()]      # read back: Bluetooth rounds to its own steps
+                log.info("ask claude: %s down to %d%% (normally %d%%)", name, round(self.ducked[name][1] * 100), round((self.ask_level or was) * 100))
+            except Exception as e: log.warning("ask claude, turning %s down: %s", name, e); return
+            self.save_state(); self.status_due = True
+        else: self.unduck(list(self.ducked))
+
+    def unduck(self, names):
+        """Turn these outputs back up. A volume changed meanwhile wins."""
+        before = len(self.ducked)
+        for name in names:
+            was, low = self.ducked[name]
+            ep = self.audio.devices.get(name)
+            if ep is None: continue                          # disconnected meanwhile: turned up when it's back
+            try:
+                if abs(ep.GetMasterVolumeLevelScalar() - low) < 0.03: ep.SetMasterVolumeLevelScalar(was, None)
+                del self.ducked[name]
+            except Exception as e: log.debug("ask claude, turning %s up: %s", name, e)
+        if len(self.ducked) != before: self.save_state(); self.status_due = True
+
+    def pause_for_ask(self):
+        """While Claude listens: pause shows, videos and songs (they'd play on unheard); live streams keep going
+        (pausing them only puts you behind). Tabs decide for themselves in page.js; apps go through Windows media
+        controls, skipping linked browsers whose tabs were already handled."""
+        tabs = [tid for tid, t in self.link.tabs.items() if t.get("audible")]
+        for tid in tabs: self.link.send({"type": "media", "tab": tid, "cmd": "pause_vod"})
+        held = {"tabs": tabs, "apps": []}
+        def apps(): held["apps"] = smtc.pause_playing([n.removesuffix(".exe") for n in CHROMIUM_NAMES])
+        held["thread"] = threading.Thread(target=apps, daemon=True); held["thread"].start()
+        self.ask_paused = held
+
+    def resume_after_ask(self):
+        held, self.ask_paused = self.ask_paused, None
+        for tid in held["tabs"]: self.link.send({"type": "media", "tab": tid, "cmd": "play"})   # only what it paused
+        def run():
+            held["thread"].join(4)
+            for aid in held["apps"]: smtc.command(aid, "play")
+            if held["apps"] or held["tabs"]: log.info("ask claude: resumed %s", ", ".join(held["apps"]) or "tabs")
+        threading.Thread(target=run, daemon=True).start()
+
+    def drive_follow(self):
+        go, self.follow_go = self.follow_go, None
+        if not go: return
+        note, a, given = go
+        if self.ask.busy():                                  # the button was faster
+            for s in given[0].values(): s.close()
+            return
+        self.ask_press(note, a, given)
+
     def drive_ask(self):
-        listening = self.ask.state == "listening" and not self.ask.up.is_set()
+        free = self.ask.hands_free()                         # turned down at once: it's already hearing the first words
+        listening = (self.ask.state == "listening" or free) and not self.ask.up.is_set()
+        now = time.time()
+        self.drive_early(now)
+        if listening != self.ask_heard:                      # audio cue, for when the LED can't be seen
+            self.ask_heard = listening
+            if listening:
+                early, self.early_at, self.early_until, self.ask_quiet_done = now < self.early_until, 0.0, 0.0, False
+                # let the cue play before it gets quiet; Bluetooth headphones play it a good 0.3 s late
+                # hands-free has no start cue: it would play over the first words, and the open cue came before
+                # (after "hey Claude" the start cue is already playing)
+                self.ask_quiet_at = now + (0 if free and (early or not self.woke) or not self.ask_chirp else 0.85 if self.ask_hp else 0.16)
+                if self.ask_chirp and not free:
+                    if self.ask_hp: self.cue_volume(True)
+                    self.ask_cue_at = now + (0.15 if self.ask_hp else 0)
+                if self.ask_pause: self.pause_for_ask()
+            else:
+                self.ask_end_t = now
+                self.ask_cue_at = 0.0
+                if self.ask_chirp:
+                    if self.ask_hp: self.cue_volume(True)
+                    self.ask_stop_chirp_at = now + 0.15      # after the speakers are unmuted
+                self.duck_until = now + (0.85 if self.ask_chirp else 0)    # call mode ends 2 s after the mic closes at the earliest
+                if self.ask_paused: self.resume_after_ask()
         if listening and self.ask_quiet_on:
-            if not self.ask_quiet_done: self.ask_quiet_done = True; self.quiet_speakers(True)
-        else:
+            if not self.ask_quiet_done and now >= self.ask_quiet_at:
+                self.ask_quiet_done = True; self.quiet_speakers(True); self.duck_headphones(True)
+        elif now >= self.early_until:
             self.ask_quiet_done = False
             if self.quieted: self.quiet_speakers(False)
+            low = [n for n in self.ducked if now >= self.preview_until and not smc_ask.HEADPHONES.search(n)]
+            if low: self.unduck(low)                         # speakers right away, so the stop cue is heard
+            if now >= max(self.duck_until, self.preview_until):
+                self.preview_until = 0.0
+                if self.cue_was: self.cue_volume(False)
+                if self.ducked: self.duck_headphones(False)
+        if self.ask_cue_at and now >= self.ask_cue_at:
+            self.ask_cue_at = 0.0; smc_chirp.play("start")
+        if self.ask_stop_chirp_at and now >= self.ask_stop_chirp_at:
+            self.ask_stop_chirp_at = 0.0; smc_chirp.play("stop")
+        if self.ask_drop_at and now >= self.ask_drop_at:
+            self.ask_drop_at = 0.0; smc_chirp.play("cancel")
         if self.ask.note is None: return
+        ended = self.ask.state == "off" and not self.ask.busy()      # read before the LED: ending in between left it lit
         self.led(self.ask.note, self.ask.led())
         if self.ask.state in ("opening", "listening"): return
         if self.ask_unmuted:
-            self.ask_unmuted = False
-            self.audio.set_mute("mic", True)
-        if self.ask.state == "off" and not self.ask.busy(): self.ask.note = None
+            mic, self.ask_unmuted = self.ask_unmuted, None
+            mic.SetMute(1, None)
+        if ended:
+            self.led(self.ask.note, False); self.ask.note = None
+            if self.ask.sent_t >= self.ask_t0: self.think_start()
 
     def run_hold(self, note, name, hold):
         self.holds.pop(note, None)
@@ -1748,8 +2212,22 @@ class Bridge:
             self.headphones_or_mute(name, note, a)
         elif act == "status_light":
             self.set_light("off")                            # pressing it acknowledges
+            self.think_stop("cleared by hand")               # and is the escape hatch for a pulse that won't end
         elif act == "status_light_toggle":
             self.set_light_enabled(not self.light_enabled)
+        elif act == "wake_toggle": self.set_wake(not self.wake_enabled)
+        elif act == "repeat_answer":                         # the last spoken answer once more; while one is playing: stop
+            if self.speaker.busy():
+                self.speaker.stop(); log.info("speaking: stopped with the button")
+                if self.follow: self.follow.stop()
+            elif self.last_answer: self.say_answer(self.last_answer); self.flash(note, [(True, 0.6)])
+            else: self.flash(note, BLINK * 2)
+        elif act == "ask_new_chat":
+            # the next ask_claude question starts a new chat; earlier chats aren't touched, so one still answering
+            # keeps going in the app while you ask the next thing
+            self.ask.new_chat()
+            log.info("ask claude: the next question starts a new chat")
+            self.flash(note, BLINK * 2)
         elif act == "desktop_reset":
             now = time.time()
             if self.reset_armed and now - self.reset_armed <= float(a.get("window", 1.5)):
@@ -1799,8 +2277,8 @@ class Bridge:
         return {"saved": True}
 
     def api_patch_config(self, section, key, value):
-        if section not in ("device", "strips", "faders", "knobs", "buttons"):
-            raise ValueError("section must be device, strips, faders, knobs or buttons")
+        if section not in ("device", "strips", "faders", "knobs", "buttons", "wake", "voice", "scenes"):
+            raise ValueError("section must be device, strips, faders, knobs, buttons, wake, voice or scenes")
         if not key or not re.fullmatch(r"[A-Za-z0-9_]+", key): raise ValueError("bad key")
         with open(CFG_PATH, "rb") as f:
             cfg = tomllib.load(f)
@@ -1849,24 +2327,242 @@ class Bridge:
         self.link.send({"type": "reload"})
         return {"reloading": True}
 
+    ASK_STARTS = 20                                           # s from sending a question to Claude Code's "off"
+
     def api_light(self, state):
+        """Claude Code's hooks send off (a prompt was submitted), waiting and done. A spoken question whose answer was
+        read out loud doesn't light "done": hearing the answer already says so. The hooks don't say which session they
+        come from, so a question counts as Claude Code's when an "off" follows right after it was sent."""
+        if state == "failed":                                 # StopFailure hook: the turn died on an API error
+            self.fail_t = time.time()                         # (usage limit, overload, auth): nothing will answer
+            had = self.think
+            self.think_stop("Claude Code stopped on an error")
+            self.voice_code = self.voice_done = False; self.state_dirty = True
+            if had: smc_chirp.play("error"); self.flash(had["note"], BLINK * 3)
+            log.info("Claude light: off, the turn ended on an error")
+            return self.set_light("off")
+        self.think_hook(state)
+        if state == "off":
+            self.voice_done, self.voice_end = False, 0.0     # a new prompt: its "done" counts
+            if time.time() - self.ask.sent_t < self.ASK_STARTS: self.voice_code = True
+            self.state_dirty = True
+        elif state == "waiting" and time.time() - getattr(self, "fail_t", 0.0) < 120:
+            log.info("Claude light: ignored a reminder after an error")       # it isn't really waiting on you
+            return {"light": self.light, "enabled": self.light_enabled}
+        elif state == "waiting" and time.time() - self.voice_end < 120:
+            log.info("Claude light: ignored a reminder after a spoken answer")   # "waiting for your input", a minute later
+            return {"light": self.light, "enabled": self.light_enabled}
+        elif state == "done" and self.voice_done:
+            self.voice_code = self.voice_done = False; self.voice_end = time.time(); self.state_dirty = True
+            log.info("Claude light: stays off, the answer was spoken")
+            if self.light == "waiting": self.set_light("off")
+            return {"light": self.light, "enabled": self.light_enabled}
         return self.set_light(state)
+
+    def voice_on_strip(self):
+        """True when a strip controls the voice (this process' own sound), so speaking must leave its level alone."""
+        own = (pid_exe(os.getpid()) or "").lower()
+        return any(str(s.get("target", "")).lower() == own for s in self.cfg.get("strips", {}).values() if isinstance(s, dict))
 
     def api_speak(self, text, stop=False):
         if stop: self.speaker.stop(); return {"speaking": False}
+        n = self.say_answer(text)
+        self.last_answer = str(text)
+        self.voice_done = self.voice_code; self.state_dirty = True
+        if self.think and not self.think["code"]: self.think_stop()      # a normal chat: this is the answer
+        self.start_follow()
+        return {"speaking": True, "characters": n, "output": self.current_output(ask=False)}
+
+    def start_follow(self):
+        """After the answer, listen for a reply and send it: with follow_up = true in [voice] or on an ask_claude button
+        ("trial" = only log the verdict), and always while "hey Claude" is on ([wake] follow_secs, 0 = don't). With the sound on
+        headphones their own microphone opens only once the answer is over, because it spoils what they play; the time
+        to reply starts when it's live ([wake] follow_secs_headphones, else follow_secs)."""
+        if self.follow: self.follow.stop(); self.follow = None
+        name, a = next(((n, x) for n, x in self.cfg.get("buttons", {}).items() if x.get("action") == "ask_claude" and x.get("follow_up")), (None, None))
+        w = self.cfg.get("wake") or {}
+        if not a and self.wake_live():
+            name, a = self.wake_button()
+            if a: a = {**a, "follow_up": True}
+        if not a: return
+        a = {"follow_secs": w.get("follow_secs", 5), **a}     # the Voice tab's slider, also with "hey Claude" off
+        if float(a["follow_secs"]) <= 0: return
+        on_hp = bool(smc_ask.HEADPHONES.search(self.current_output(ask=False) or ""))
+        secs = float(w.get("follow_secs_headphones", a["follow_secs"]) if on_hp else a["follow_secs"])
+        if secs <= 0: return
+        use = smc_wake.usable if on_hp else lambda n: True
+        late = (lambda n: bool(smc_ask.HEADPHONES.search(n))) if on_hp else lambda n: False
+        def cue(kind):
+            if on_hp: self.cue_go = kind                      # needs the normal volume first (bridge thread)
+            else: smc_chirp.play(kind)
+        live = a["follow_up"] != "trial"
+        def send(given):
+            self.follow_go = (NAME_TO_NOTE[name], {**a, "app": "current"}, given)         # picked up on the bridge thread
+            started = []
+            def active():
+                if self.ask.hands_free(): started.append(1)
+                return self.ask.hands_free() or (not started and time.time() - t0 < 3)
+            t0 = time.time()
+            return active, self.ask.finish
+        def verdict(mic, secs, det):
+            margins = ", ".join(f"{n} {v:+.0f} dB" if v > -99 else f"{n} quiet" for n, v in det.best.items())
+            log.info("follow-up%s: %s (loudest against the speakers: %s)", "" if live else " trial, nothing sent", f"a voice after {secs:.1f} s through {mic}" if mic else f"no voice in {secs:.0f} s", margins)
+        run = self.speaker.run                                # only this answer: one it cuts off ends a moment earlier
+        self.follow = smc_follow.FollowUp(lambda: run is not None and self.speaker.talking is run, verdict, secs, send if live else None,
+                                           cue if live and a.get("chirp", True) is not False else lambda kind: None, use, late)
+        if isinstance(w.get("silence"), (int, float)): self.follow.SILENCE = max(1.0, min(15.0, float(w["silence"])))
+
+    notice = False                                           # what is being said is the mixer's own message
+
+    def say_answer(self, text, notice=False):
+        self.notice = notice
         a = next((x for x in self.cfg.get("buttons", {}).values() if x.get("action") == "ask_claude" and x.get("speak")), {})
         try:                                                 # the Claude window's own strip counts too
             e = self.app_ent("claude.exe")
             if self.ent_mute_get(e): self.ent_mute_set(e, False); log.info("unmuted the Claude app for the answer"); self.sync_leds()
         except Exception as ex: log.warning("unmuting Claude: %s", ex)
-        n = self.speaker.say(text, a.get("voice"), a.get("rate", 1))
+        if self.hp_call(): self.hp_ok, self.hp_used, self.speak_after = False, time.time(), time.time() + 3
+        n = self.speaker.say(text, a.get("voice"), a.get("rate", 1), own_volume=not self.voice_on_strip())
         log.info("speaking %d characters on %s", n, self.current_output(ask=False))
-        return {"speaking": True, "characters": n, "output": self.current_output(ask=False)}
+        return n
+
+    def start_wake(self):
+        """[wake] mode = "on": "hey Claude" starts a question; "trial": only log it. button = the ask_claude button whose
+        settings and light it uses (default the first one), app = where it goes (default "same": always one chat)."""
+        w = self.cfg.get("wake") or {}
+        # the switch (Launcher, wake_toggle button) decides; editing mode in the config sets the switch
+        if w.get("mode") != self.wake_mode: self.wake_mode, self.wake_enabled, self.state_dirty = w.get("mode"), w.get("mode") in ("on", "trial"), True
+        num = lambda k, d, lo, hi: max(lo, min(hi, float(w[k]))) if isinstance(w.get(k), (int, float)) else d
+        if self.wake:                                        # these need no new recognizer
+            self.wake.SILENCE, self.wake.FIRST = num("silence", 4.0, 1, 15), num("first_secs", 7.0, 2, 30)
+            self.wake.command = WakeCommand(self) if w.get("commands", True) else None
+        key = (w.get("mode"), w.get("threshold", 0), self.wake_words(), w.get("model", "tiny.en"), self.wake_enabled)
+        if key == self.wake_cfg or self.learn: return
+        self.wake_cfg = key
+        if self.wake: self.wake.stop(); self.wake = None
+        if self.wake_enabled:
+            self.wake = smc_wake.Wake(self.wake_word, self.wake_busy, float(w.get("threshold", 0)), on_other=self.wake_other,
+                                       command=WakeCommand(self) if w.get("commands", True) else None, words=self.wake_words(), model=w.get("model", "tiny.en"), headphones=lambda: self.hp_ok)
+
+    def wake_words(self):
+        got = (self.cfg.get("wake") or {}).get("words") or []
+        return tuple(x for x in (" ".join(re.findall(r"[a-z']+", str(w).lower())) for w in ([got] if isinstance(got, str) else got)) if x) or smc_wake.WORDS
+
+    def end_preview(self):
+        if self.preview_until: self.preview_until = 0.0; self.unduck(list(self.ducked))
+
+    def wake_live(self): return self.wake_enabled and (self.cfg.get("wake") or {}).get("mode") != "trial"
+
+    def set_wake(self, on):
+        """The "hey Claude" switch. Says so out loud; its button lights up once for on and three times for off."""
+        self.wake_enabled = bool(on); self.state_dirty = self.status_due = True
+        self.start_wake()
+        if not on and self.follow and self.follow.open: self.follow.stop()
+        log.info("hey Claude: switched %s", "on" if on else "off")
+        for n, a in self.cfg.get("buttons", {}).items():
+            if a.get("action") == "wake_toggle": self.flash(NAME_TO_NOTE.get(n), WAKE_ON if on else WAKE_OFF)
+        # it must not start with "hey Claude": on speakers the microphones hear this too
+        try: self.say_answer(f"Listening for {self.wake_words()[0].title()} is " + ("on." if on else "off."), notice=True)
+        except Exception as e: log.warning("hey Claude, saying it's %s: %s", "on" if on else "off", e)
+        return {"enabled": self.wake_enabled}
+
+    def wake_busy(self): return bool(self.ask.busy() or (self.taps_q and self.taps_q.alive()) or self.asking() or self.follow_go)
+
+    def wake_other(self, mic, conf, text):
+        """Only near misses go in the log, never what else is said in the room."""
+        if smc_wake.near(text, self.wake_words()): log.info("hey Claude: not it, sounded like %r (%.2f, %s)", text, conf, mic)
+
+    def wake_button(self):
+        """(name, settings) of the ask_claude button "hey Claude" borrows its settings and light from, or (None, None)."""
+        w, have = self.cfg.get("wake") or {}, {n: a for n, a in self.cfg.get("buttons", {}).items() if a.get("action") == "ask_claude" and n in NAME_TO_NOTE}
+        name = w.get("button") if w.get("button") in have else next(iter(have), None)
+        return name, have.get(name)
+
+    def wake_word(self, scores, text):
+        """Runs on the wake word's thread. Returns what starts the question, or None to ignore it."""
+        why = "Claude is talking" if self.speaker.talking else "a question is being asked" if self.wake_busy() or (self.follow and self.follow.open) else \
+              "restarting" if self.restart_pending else "trial, nothing started" if not self.wake_live() else ""
+        name, button = self.wake_button()
+        if not name: why = why or "no ask_claude button to take the settings from"
+        log.info("hey Claude: heard it (%s)%s, sound was playing: %s", ", ".join(f"{n} {s:.2f}" for n, s in scores.items()),
+                 f", ignored: {why}" if why else "", ", ".join(self.wake_playing()) or "none")
+        if why: return None
+        a = {**button, "app": (self.cfg.get("wake") or {}).get("app", "same"), "how": f"hands-free, by saying {self.wake_words()[0].title()}"}
+        self.quick.quiet()
+        if a.get("chirp", True) is not False:
+            if self.hp_call(): a["late_chirp"] = True         # needs the normal volume first (bridge thread)
+            else: smc_chirp.play("start")
+        self.early_go = a                                     # the sound goes down now (bridge thread)
+        return self.free_take(name, a)
+
+    def free_take(self, name, a, what="hey Claude"):
+        """What smc_wake and smc_taps call with their open microphones to start a question with button name's light."""
+        def take(given):
+            t0, started = time.time(), []
+            if self.early_until: self.early_until = t0 + 4    # if the question doesn't start, the sound comes back
+            self.follow_go = (NAME_TO_NOTE[name], a, given)   # picked up on the bridge thread
+            def active():
+                if self.ask.hands_free(): started.append(1)
+                return self.ask.hands_free() or (not started and time.time() - t0 < 3)
+            def drop():
+                log.info("%s: nothing was said after it", what)
+                self.ask.dropped = True; self.ask.up.set()
+                if self.ask_chirp: self.ask_drop_at = time.time() + 0.45       # after the stop cue
+            return active, lambda: self.ask.state == "listening", self.ask.finish, drop
+        return take
+
+    def taps_go(self, app):
+        """Two double taps on the headphones ([wake] taps = true, tap_button = the ask button it copies, default rec7)."""
+        w = self.cfg.get("wake") or {}
+        if w.get("taps") is not True: return
+        hp = [n for n in self.audio.devices if smc_ask.HEADPHONES.search(n)]
+        why = "no headphones connected" if not hp else "a question is being asked" if self.wake_busy() or (self.taps_q and self.taps_q.alive()) else "restarting" if self.restart_pending else \
+              "no mixer" if not self.inp else "the mixer paused it itself" if self.ask_paused or time.time() - self.ask_end_t < 4 else ""
+        name, button = self.wake_button()
+        have = self.cfg.get("buttons", {}).get(w.get("tap_button", "rec7")) or {}
+        if have.get("action") == "ask_claude": name, button = w.get("tap_button", "rec7"), have
+        if not name: why = why or "no ask_claude button to take the settings from"
+        log.info("headphone taps: %s toggled twice%s", app, f", ignored: {why}" if why else "")
+        if why: return
+        a = {**button, "how": "hands-free, by tapping my headphones"}
+        self.speaker.stop(); self.quick.quiet()
+        if self.follow: self.follow.stop()
+        self.hp_last = time.time()                            # from here on they're in call mode
+        def cue():
+            self.hp_last = time.time()
+            if a.get("chirp", True) is not False:
+                if self.hp_call(): a["late_chirp"] = True     # needs the normal volume first (bridge thread)
+                else: smc_chirp.play("start")
+            self.early_go = a
+        self.taps_q = q = smc_taps.Question(cue, self.free_take(name, a, "headphone taps"))
+        if isinstance(w.get("silence"), (int, float)): q.SILENCE = max(1.0, min(15.0, float(w["silence"])))
+
+    def wake_playing(self):
+        """Apps making sound right now, to tell a false alarm from a stream apart from a real one."""
+        return sorted({s["exe"] for s in (self.last_status or {}).get("sessions", []) if s.get("active")})
 
     def api_ask_new(self):
         """The next question starts a new chat, and later ones stay in it."""
         self.ask.new_chat(); self.status_due = True
         return {"ask_chat": None}
+
+    def api_ask_follow(self):
+        """The next same-chat question goes to whatever the Claude app is showing (e.g. a Code session you opened)."""
+        self.ask.follow_code = True; self.state_dirty = self.status_due = True
+        return {"follow_open": True}
+
+    def api_wake(self, on): return self.set_wake(on)
+
+    def api_ask_level(self, v):
+        self.turn_keep(max(0, min(100, float(v))) - (self.KEEP if self.ask_keep is None else self.ask_keep)); return {"ask_keep": self.ask_keep}
+
+    def api_voice_test(self): self.say_answer("This is how I sound. Your timer for the pasta is done, and it's 18 degrees outside.", notice=True); return {}
+    def api_play(self, name):
+        if not str(name).strip(): raise ValueError("play what?")
+        return {"playing": self.quick.run(("song", str(name).strip()))}
+    def api_scene(self, key):
+        if key not in self.quick.scenes(): raise ValueError("no such scene")
+        return {"done": self.quick.run(("scene", key))}
 
     def api_light_enabled(self, on):
         return self.set_light_enabled(on)
@@ -1881,6 +2577,9 @@ class Bridge:
     def do_restart(self):
         log.info("restarting on request")
         if self.quieted: self.quiet_speakers(False)
+        if self.ducked: self.duck_headphones(False)
+        self.ask.desk.mic_back()
+        self.save_state()
         self.close_ports()
         if os.environ.get("SMC_SUPERVISED"):
             os._exit(EXIT_RESTART)
@@ -1949,7 +2648,10 @@ class Bridge:
         self.state_t, self.state_dirty = time.time(), False
         picked = {str(n): st.picked for n, st in self.strips.items() if st.picked}
         try: _atomic_json(STATE_PATH, {"picked": picked, "apps": sorted(self.controlled_apps),
-                                       "light_enabled": self.light_enabled, "quieted": sorted(self.quieted), "ask_chat": self.ask.chat})
+                                       "light_enabled": self.light_enabled, "wake_enabled": self.wake_enabled, "wake_mode": self.wake_mode, "quieted": sorted(self.quieted), "ask_chat": self.ask.chat,
+                                       "ask_follow_code": self.ask.follow_code, "ask_sent_new": self.ask.sent_new,
+                                       "mic_back": self.ask.desk.swapped, "ask_keep": self.ask_keep, "timers": self.quick.timers, "ducked": self.ducked,
+                                       "voice_code": self.voice_code, "voice_done": self.voice_done, "think": self.think, "last_answer": self.last_answer})
         except Exception as ex: log.warning("state save: %s", ex)
 
     def ent_playing(self, e):
@@ -2031,7 +2733,7 @@ class Bridge:
                 "leds": sorted(NOTES.get(n, f"note{n}") for n, on in self.leds.items() if on),
                 "knob_leds": self.update_knob_leds(),
                 "soloed": sorted(self.soloed), "paused": sorted(self.paused), "light": self.light,
-                "light_enabled": self.light_enabled, "ask_chat": self.ask.chat,
+                "light_enabled": self.light_enabled, "wake_enabled": self.wake_enabled, "ask_keep": self.KEEP if self.ask_keep is None else self.ask_keep, "timers": self.voice.timers(), "quick_last": self.quick.last, "wake_words": list(self.wake_words()), "ask_chat": self.ask.chat,
                 "output": next((nm for nm, i in self.audio.device_ids.items() if i == self.audio.default_id), None)}
         if data != self.last_status:
             self.last_status = data
@@ -2057,6 +2759,7 @@ class Bridge:
             if now - last_slow > 1.0:
                 last_slow = now
                 self.load_cfg()
+                self.start_wake()
                 try:
                     if not self.ensure_ports():
                         if not self.learn:
@@ -2106,6 +2809,9 @@ class Bridge:
     def service(self):
         """Work that must happen on this thread even when the mixer is unplugged."""
         self.api.drain()
+        if not self.learn:
+            try: self.quick.drive(bool(self.speaker.busy() or self.ask.busy() or self.asking() or (self.follow and self.follow.open)))
+            except Exception as ex: log.warning("timers: %s", ex)
         if self.status_due and time.time() - self.status_t > 0.1 and not self.learn:
             self.status_due, self.status_t = False, time.time()
             try: self.write_status()
@@ -2115,15 +2821,24 @@ class Bridge:
             except Exception as ex: log.warning("status light: %s", ex)
         if not self.learn:
             if not self.inp: self.ask.cancel()               # the release can't arrive any more
-            try: self.drive_ask()
+            try: self.drive_hp(time.time()); self.drive_cue(time.time()); self.drive_follow(); self.drive_ask(); self.drive_think(); self.drive_speak_light()
             except Exception as ex: log.warning("ask claude: %s", ex)
-        if self.restart_pending and time.time() >= self.restart_pending:
-            self.do_restart()
+        if self.restart_due(): self.do_restart()
+
+    def restart_due(self):
+        """A requested restart waits until a question being asked has been sent: on Dec 12 2026 one cut a question off
+        mid-sentence and left Claude's dictation running."""
+        return bool(self.restart_pending and time.time() >= self.restart_pending and not self.asking() and not self.ask.busy()
+                    and not self.follow_go and not (self.follow and self.follow.open))
 
 # Flash patterns for the Claude light on/off button: (lit, seconds) steps, then dark.
 LIGHT_ON_PATTERN = [(True, 0.12), (False, 0.12)] * 3     # three quick blinks: feature switched on
 LIGHT_OFF_PATTERN = [(True, 0.9)]                         # one long flash: feature switched off
 BLINK = [(True, 0.25), (False, 0.25)]                     # one countable blink (0.5 s), for feedback flashes
+
+# "hey Claude" switch. Dark first, until the finger is off the button, and slow enough to count
+WAKE_ON = [(False, 0.5), (True, 1.5)]
+WAKE_OFF = [(False, 0.5)] + [(True, 0.4), (False, 0.4)] * 3
 
 EXIT_RESTART, EXIT_ALREADY_RUNNING = 75, 3
 _mutexes = []

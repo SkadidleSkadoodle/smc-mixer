@@ -18,7 +18,14 @@ at **http://127.0.0.1:47910** for remapping every control.
 - **Safe on unplug**: every app and tab the mixer touched goes back to 100% and unmuted.
 - **Optional Claude integration**: an MCP server (`mcp/`) so Claude can read and change the mapping from chat, and a
   status light that blinks a mixer LED while Claude is waiting on you (`claude-mod/`), and a hold-to-talk button that
-  asks the Claude desktop app a question out loud (`ask_claude`).
+  asks the Claude desktop app a question out loud (`ask_claude`), with spoken answers, hands-free replies and repeat. With
+  [VB-CABLE](https://vb-audio.com/Cable/) it listens through every microphone and passes on the one that hears you best.
+- **"Hey Claude"** starts a question without a button. The wake words are recognized offline on your PC by a small
+  Whisper model. Simple requests are done right away without Claude: music, volume, brightness, outputs, timers,
+  reminders, scenes and Spanwall wallpapers.
+- **Two double taps on Bluetooth headphones** start a question too, and only then is the headphones' microphone opened.
+- **Spotify by name** (optional): songs, queue, playlists and likes through Spotify's Web API with your own app's
+  Client ID, set up in the Launcher's Voice tab.
 
 ## Requirements
 - Windows 10/11
@@ -41,6 +48,7 @@ Optional:
 |---|---|
 | `install_autostart.ps1` | Starts the bridge at Windows login (`-Remove` to undo) |
 | `install_extension.ps1 [-Browser brave\|edge]` | Opens the extensions page so you can load `chrome-extension/` unpacked (once per browser) |
+| `py -3.12 smc_whisper.py --get` | Downloads the recognizer for "Hey Claude" (about 75 MB, once) |
 | `mcp\build.ps1` | Builds and installs the **SMC Mixer** Claude Desktop extension |
 
 Find a control's name with `py -3.12 smc_bridge.py --learn` (stop the bridge first; the MIDI port is exclusive).
@@ -67,6 +75,7 @@ A small watcher process restarts the bridge if it crashes. `CLAUDE.md` has the d
 - `tools\selftest.cmd` runs the offline checks (safe while the bridge runs).
 - `py -3.12 tools\audio_diag.py` lists every app's Windows volume on every output device; `--fix chrome.exe` resets one app to 100% everywhere.
 - Mixer not responding: it may be in CC mode. SHIFT + right arrow toggles DAW/CC mode (arrow lit = CC). On some units the top-right SHIFT and BT caps are swapped.
+- `py -3.12 tools\probe_headphones.py` shows which touch gestures of your headphones reach Windows.
 - Logs: `smc_bridge.log` and `smc_crash.log` in the repo folder.
 
 ## License

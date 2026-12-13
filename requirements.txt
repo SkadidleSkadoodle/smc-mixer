@@ -4,6 +4,8 @@ python-rtmidi
 pycaw
 comtypes
 psutil
+numpy
+faster-whisper           # "hey Claude" (smc_whisper.py, then once: py -3.12 smc_whisper.py --get); without it Windows' recognizer is used
 pynput
 websockets>=13
 winrt-runtime

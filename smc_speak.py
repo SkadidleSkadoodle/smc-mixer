@@ -38,26 +38,38 @@ def plain(text):
     return re.sub(r"[ \t]+", " ", t).strip()[:MAX_CHARS]
 
 class Speaker:
-    def __init__(self): self._stop, self.thread, self.lock = threading.Event(), None, threading.Lock()
+    def __init__(self):
+        self._stop, self.thread, self.lock = threading.Event(), None, threading.Lock()
+        self.run = None                                      # the run started last, which may still be waiting
+        self.talking = None                                  # the run that is talking right now (its stop event)
+        self.hold = lambda: False                            # True while a question is being asked: don't talk over it
 
     def busy(self): return bool(self.thread and self.thread.is_alive())
 
     def stop(self): self._stop.set()
 
-    def say(self, text, voice=None, rate=1):
-        """Starts talking and returns at once. A new text replaces the one being read."""
+    def say(self, text, voice=None, rate=1, own_volume=True):
+        """Starts talking and returns at once. A new text replaces the one being read. own_volume puts the voice's own
+        entry in the Windows volume mixer at 100% and unmuted; pass False when a strip controls it."""
         text = plain(text)
         if not text: raise ValueError("nothing to say")
         with self.lock:
             self._stop.set()                                 # each run has its own event, so this only ends the old one
-            self._stop = threading.Event()
-            self.thread = threading.Thread(target=self._run, args=(text, voice, int(rate), self._stop, self.thread), daemon=True)
+            self._stop = self.run = threading.Event()        # talking is run = this answer is being read, not an earlier one
+            self.thread = threading.Thread(target=self._run, args=(text, voice, int(rate), self._stop, self.thread, own_volume), daemon=True)
             self.thread.start()
         return len(text)
 
-    def _run(self, text, voice, rate, stop, prev):
+    def _my_turn(self, stop):
+        """Waits while a question is being asked. False when this answer was stopped meanwhile."""
+        if self.hold() and not stop.is_set(): log.info("speaking: waiting until the question is asked")
+        while self.hold() and not stop.wait(0.05): pass
+        return not stop.is_set()
+
+    def _run(self, text, voice, rate, stop, prev, own_volume=True):
         back = None
         if prev: prev.join(3)                                # let the old answer put the output back first
+        if not self._my_turn(stop): return
         try:
             import comtypes, comtypes.client
             try: comtypes.CoInitializeEx(0)
@@ -68,18 +80,21 @@ class Speaker:
             v.Rate = max(-10, min(10, rate))
             try:
                 from pycaw.pycaw import AudioUtilities
-                back = open_output(AudioUtilities.GetSpeakers().EndpointVolume); open_own_sessions()
+                back = open_output(AudioUtilities.GetSpeakers().EndpointVolume)
+                if own_volume: open_own_sessions()
             except Exception as e: log.warning("speaking, checking the volume: %s", e)
             v.Speak(text, 1 | 16)                                # async, not XML
+            self.talking = stop
             n = 0
             while not v.WaitUntilDone(50):
                 n += 1
-                if n in (2, 10):                                 # the first time, its volume entry only exists once it talks
+                if own_volume and n in (2, 10):                                 # the first time, its volume entry only exists once it talks
                     try: open_own_sessions()
                     except Exception as e: log.warning("speaking, checking the volume: %s", e)
                 if stop.is_set(): v.Speak("", 1 | 2); return     # 2 = drop what's left
         except Exception as e: log.warning("speaking: %s", e)
         finally:
+            if self.talking is stop: self.talking = None
             try:
                 if back: back()
             except Exception as e: log.warning("speaking, putting the volume back: %s", e)

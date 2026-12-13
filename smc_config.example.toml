@@ -66,3 +66,25 @@ up = { action = "brightness", step = 10 }
 
 # [monitors]
 # order = ["2560x1440", "3440x1440", "1920x1080"]   # your monitors 1, 2, 3 by resolution (or "DISPLAYn"); default is left to right
+
+# "Hey Claude" (the Launcher's Voice tab edits all of this; needs: py -3.12 smc_whisper.py --get)
+# [wake]
+# mode = "on"
+# words = ["hey claude", "hi claude"]
+# silence = 4          # seconds of silence that send a question
+# headphones = true    # also through the headphones' microphone, while nothing plays on them
+# taps = true          # two double taps on Bluetooth headphones (pause, then play within 5 s) start a question
+# tap_button = "rec7"  # the ask button it works like
+# first_secs = 7       # how long it waits for you to start
+# follow_secs_headphones = 5   # the same with the sound on headphones, whose microphone then opens for it
+# follow_secs = 5      # how long it listens for a reply after a spoken answer, 0 = off
+#
+# [voice]              # shared by every ask_claude button and by "hey Claude"; a button itself only needs its own app
+# voice = "Mark"
+# speak = true         # answers are read out loud too
+# follow_up = true     # listen for a reply after a spoken answer, also while "hey Claude" is off
+# speaker_volume = 20  # speakers go down to this % while you talk, instead of muting
+# send_delay = 2.5     # seconds between the end of your question and Enter
+#
+# [scenes]             # say "hey Claude, movie mode"
+# movie_mode = { brightness = 40, music = "pause", say = "Enjoy the movie." }

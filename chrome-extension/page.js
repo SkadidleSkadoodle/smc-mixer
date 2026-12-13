@@ -80,10 +80,19 @@
   }
   // pause / play from the mixer's R buttons: pause what is playing, then resume exactly that
   const pausedByUs = new Set(), suspendedByUs = new Set();
+  // A live stream can't be paused without falling behind: no end (duration Infinity) or a Twitch channel page.
+  const isLive = el => !Number.isFinite(el.duration) ||
+    (/(^|\.)twitch\.tv$/.test(location.hostname) && !/^\/videos\//.test(location.pathname));
   document.addEventListener("smc-media", e => {
     let n = 0;
     document.querySelectorAll("video,audio").forEach(track);
-    if (e.detail === "pause") {
+    if (e.detail === "pause_vod") {                  // ask Claude: pause shows, videos and songs, leave live streams
+      pausedByUs.clear(); suspendedByUs.clear();
+      for (const r of known) {
+        const el = r.deref();
+        if (el && !el.paused && !el.ended && !isLive(el)) { try { el.pause(); pausedByUs.add(r); n++; } catch (x) {} }
+      }
+    } else if (e.detail === "pause") {
       pausedByUs.clear(); suspendedByUs.clear();
       for (const r of known) {
         const el = r.deref();

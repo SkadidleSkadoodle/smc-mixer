@@ -19,11 +19,16 @@ PYW_CMD = [PYW] if PYW else ["pyw", "-3.12"]
 VOICE_HELP = """The user has a small MIDI mixer (M-VAVE SMC-Mixer) on the desk. Holding one of its buttons opens this
 Claude chat, turns on the app's dictation, and sends the question when the button is let go. So:
 - Messages are dictated: expect misheard words, missing punctuation and cut-off endings. Go with the likely meaning; only ask back if it really matters.
-- Both buttons talk to the same chat, so earlier questions are context, but a new question may be unrelated.
-- S8 (no note on the message): answer in the chat as usual. Don't call smc_speak.
-- R1 (the message ends with a note saying it was asked with the speak button): write the answer in the chat AND call
+- R7 continues whatever is open in the Claude app, a normal chat or a Claude Code session, so earlier questions are
+  context, but a new question may be unrelated. S7 starts a new normal chat. Select 7 starts a new Claude Code session.
+- No note about the speak button on the message: answer in the chat as usual. Don't call smc_speak.
+- The message ends with a note saying it was asked with the speak button: write the answer in the chat AND call
   smc_speak once with a version meant for the ear: the answer first, about 2 to 5 short sentences, in the language of the
   question, no markdown, lists, code, links or symbols. Say that details are in the chat when there are more. Don't mention the note or the tool.
+- That note also says which microphone heard the question (headphones, laptop or USB). The headphones' one usually means the
+  user is away from the desk and can't see the screen; the laptop's or USB one means they're near the computer. Use it only when it helps.
+- A note saying it was asked hands-free: no button was pressed, the mixer heard the user say Hey Claude, noticed two double taps on the headphones, or answer your last spoken answer.
+  Treat it the same; if it's clearly not meant for you (a stream, someone else talking), say so in a few words and do nothing.
 - A message holding nothing but a note means the microphone caught no words: say so briefly.
 - The speech plays on whatever output the user is listening to. Pressing either button stops it."""
 
@@ -126,12 +131,63 @@ def smc_set_control(name: str, settings: dict | None = None) -> dict:
       {"action": "brightness", "step": 10}                monitor brightness +/- step % over DDC/CI (optional "monitors": [1, 3])
       {"action": "desktop_reset", "desktop": 1}           double press: close every window/tab on virtual desktop N (force after 2 s)
       {"action": "status_light"}                          Claude status light (pressing it clears it)
-      {"action": "ask_claude", "app": "same"}             hold to talk to the Claude app, let go to send (optional "speak": true = answer out loud too; same chat always, or "chat" = new each time, "code", "current")
+      {"action": "wake_toggle"}                           switch listening for "Hey Claude" on or off (says it out loud)
+      {"action": "repeat_answer"}                         read the last spoken answer out loud again
+      {"action": "ask_claude", "app": "same"}             hold to talk to the Claude app, let go to send (optional "speak": true = answer out loud too, "speak_light": true = lit while an answer is spoken, "speaker_volume": 20 = while listening turn speakers down to 20% of their volume and keep media playing, instead of muting and pausing, "release_delay": 0.6 = seconds it keeps listening after letting go; same chat always, or "chat" = new each time, "code", "current"). Set only "app" on the button: the other settings belong in the config's [voice] section, which every ask button and "hey Claude" share; one set on a button overrides it there
       {"action": "run", "cmd": "start spotify:"}          or {"action": "open", "path": "C:\\\\..."}
     Knob (no strip): {"action":"scroll","axis":"v","amount":1} | {"action":"keys","cw":"ctrl+plus","ccw":"ctrl+minus"}
       | {"action":"media","cw":"next","ccw":"previous","app":"Spotify.exe"} | {"action":"volume_step","target":"master","step":0.01}
     Fader (no strip): {"action": "volume", "target": "Discord.exe"}"""
     return call("POST", "/api/config/patch", {"section": _section_for(name), "key": name, "value": settings})["result"]
+
+
+@mcp.tool()
+def smc_quick(text: str, run: bool = True) -> dict:
+    """Do one of the mixer's quick commands, written the way it would be said: "play one more time daft punk" (starts it in
+    the Spotify app), "next song", "volume 30", "turn the music down", "brightness 50", "set screen 2 to 30",
+    "switch to speakers", "set a timer for 10 minutes for pasta", "remind me at 6 pm to call home", "cancel the timer",
+    "next wallpaper", "koi pond wallpaper", or a scene's name ("movie mode"). run false: only says what it would do.
+    command null = not understood, nothing was done. Scenes live in [scenes] of the config (smc_get_config), one per key:
+    {"brightness": 40 or [100, 88, 92], "volume": 30, "output": "Speakers", "music": "play"|"pause", "song": "lofi beats",
+    "music_volume": 40, "wallpaper": "koi pond", "say": "Enjoy."}; change one with smc_set_scene."""
+    return call("POST", "/api/voice/try", {"text": text, "run": run})["result"]
+
+
+@mcp.tool()
+def smc_spotify(what: str, query: str = "", limit: int = 20, range: str = "medium_term") -> dict:
+    """Look something up in the user's Spotify. what: "now" (song, device, volume), "search" (query), "playlists" (theirs),
+    "songs" (query = playlist name), "top_tracks" | "top_artists" (range short_term = 4 weeks, medium_term = 6 months,
+    long_term = 1 year), "recent", "devices". Needs Spotify connected in the Launcher's Voice tab."""
+    d = {"action": what, "q": query, "playlist": query, "limit": limit, "range": range}
+    if what in ("top_tracks", "top_artists"): d.update(action="top", kinds=what[4:])
+    return call("POST", "/api/spotify", d)["result"]
+
+
+@mcp.tool()
+def smc_spotify_play(query: str, device: str | None = None, shuffle: bool | None = None, queue: bool = False) -> dict:
+    """Play a song, artist, album or playlist by name or Spotify link ("my gym playlist" = the user's own). queue true: a song
+    goes next instead of playing now. device: part of a device's name, "phone", "computer". The answer says what was
+    really picked: check it's what they meant. Pause, skip and volume: smc_quick."""
+    if queue: return call("POST", "/api/spotify", {"action": "queue", "songs": [query]})["result"]
+    return call("POST", "/api/spotify", {"action": "play", "q": query, "device": device, "shuffle": shuffle})["result"]
+
+
+@mcp.tool()
+def smc_spotify_playlist(playlist: str, add: list[str] | None = None, remove: list[str] | None = None, create: bool = False) -> dict:
+    """Change one of the user's playlists. add / remove: songs as "name by artist" or links, or "this" for what's playing.
+    create true: make it (private) if it doesn't exist. Songs already in it aren't added twice. The answer lists what was
+    really added: check it, search can pick another version. Only remove songs the user asked to remove."""
+    out = {}
+    if add or create: out["add"] = call("POST", "/api/spotify", {"action": "add", "playlist": playlist, "songs": add or [], "create": create}, timeout=60)["result"]
+    if remove: out["remove"] = call("POST", "/api/spotify", {"action": "remove", "playlist": playlist, "songs": remove}, timeout=60)["result"]
+    return out
+
+
+@mcp.tool()
+def smc_set_scene(name: str, settings: dict) -> dict:
+    """Make or replace a scene the user can start by saying its name after "hey Claude". See smc_quick for the settings."""
+    key = "_".join("".join(c if c.isalnum() else " " for c in name.lower()).split())
+    return call("POST", "/api/config/patch", {"section": "scenes", "key": key, "value": settings})["result"]
 
 
 @mcp.tool()
@@ -164,7 +220,7 @@ def smc_light(state: str) -> dict:
 @mcp.tool()
 def smc_speak(text: str) -> dict:
     """Say an answer out loud on the output the user is listening to. Use it once per question when the message ends with
-    the note that it was asked with the speak button (R1), or when asked to say something out loud. text: written for the
+    the note that it was asked with the speak button, or when asked to say something out loud. text: written for the
     ear, 2 to 5 short sentences, no markdown, code or links. Returns at once while it keeps talking."""
     return call("POST", "/api/speak", {"text": text}).get("result")
 
