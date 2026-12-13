@@ -318,6 +318,18 @@ check("ask_claude stops the mic when the app's hold to record is off", not d.mic
 d = Desk(); ask(d, hold=0)
 check("ask_claude: a quick tap never leaves the mic on", not d.mic and not held(d), str(d.log))
 A, Z = "91366e3c-0000-4000-8000-0c820055e481", "f7543b25-0000-4000-8000-6226d16de2b0"
+import smc_speak
+class Out(object):
+    def __init__(self, m, v): self.m, self.v = m, v
+    def GetMute(self): return self.m
+    def SetMute(self, m, _): self.m = m
+    def GetMasterVolumeLevelScalar(self): return self.v
+    def SetMasterVolumeLevelScalar(self, v, _): self.v = v
+o = Out(1, 0.0); back = smc_speak.open_output(o); _during = (o.m, o.v); back()
+check("spoken answers open a muted, zeroed output and put it back after", _during == (0, 0.30) and (o.m, o.v) == (1, 0.0), f"{_during} {o.m, o.v}")
+o = Out(0, 0.05); back = smc_speak.open_output(o); o.v = 0.6; back()
+check("spoken answers keep a fader move made meanwhile", o.v == 0.6)
+o = Out(0, 0.8); smc_speak.open_output(o)(); check("spoken answers leave a normal output alone", (o.m, o.v) == (0, 0.8))
 d = Desk(); d.cfg, d.chat = {"app": "same", "speak": True}, {"id": A, "title": "x", "intro": True}; ask(d)
 check("ask_claude speak: the note goes in before Enter", d.log[-3:] == [" " + smc_ask.SPEAK, ENTER, (0x0D, False)], str(d.log))
 d = Desk(); d.cfg, d.chat = {"app": "same"}, {"id": A, "title": "x"}; ask(d)

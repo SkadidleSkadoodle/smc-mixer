@@ -1855,6 +1855,10 @@ class Bridge:
     def api_speak(self, text, stop=False):
         if stop: self.speaker.stop(); return {"speaking": False}
         a = next((x for x in self.cfg.get("buttons", {}).values() if x.get("action") == "ask_claude" and x.get("speak")), {})
+        try:                                                 # the Claude window's own strip counts too
+            e = self.app_ent("claude.exe")
+            if self.ent_mute_get(e): self.ent_mute_set(e, False); log.info("unmuted the Claude app for the answer"); self.sync_leds()
+        except Exception as ex: log.warning("unmuting Claude: %s", ex)
         n = self.speaker.say(text, a.get("voice"), a.get("rate", 1))
         log.info("speaking %d characters on %s", n, self.current_output(ask=False))
         return {"speaking": True, "characters": n, "output": self.current_output(ask=False)}
