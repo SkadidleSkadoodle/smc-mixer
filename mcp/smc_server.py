@@ -114,6 +114,7 @@ def smc_set_control(name: str, settings: dict | None = None) -> dict:
       {"action": "brightness", "step": 10}                monitor brightness +/- step % over DDC/CI (optional "monitors": [1, 3])
       {"action": "desktop_reset", "desktop": 1}           double press: close every window/tab on virtual desktop N (force after 2 s)
       {"action": "status_light"}                          Claude status light (pressing it clears it)
+      {"action": "ask_claude", "app": "chat"}             hold to talk to the Claude app, let go to send ("chat", "code" or "current")
       {"action": "run", "cmd": "start spotify:"}          or {"action": "open", "path": "C:\\\\..."}
     Knob (no strip): {"action":"scroll","axis":"v","amount":1} | {"action":"keys","cw":"ctrl+plus","ccw":"ctrl+minus"}
       | {"action":"media","cw":"next","ccw":"previous","app":"Spotify.exe"} | {"action":"volume_step","target":"master","step":0.01}

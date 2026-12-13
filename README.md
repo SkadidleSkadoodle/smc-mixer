@@ -17,7 +17,8 @@ at **http://127.0.0.1:47910** for remapping every control.
 - **USB or Bluetooth MIDI** (auto switches), with a battery bar on Bluetooth.
 - **Safe on unplug**: every app and tab the mixer touched goes back to 100% and unmuted.
 - **Optional Claude integration**: an MCP server (`mcp/`) so Claude can read and change the mapping from chat, and a
-  status light that blinks a mixer LED while Claude is waiting on you (`claude-mod/`).
+  status light that blinks a mixer LED while Claude is waiting on you (`claude-mod/`), and a hold-to-talk button that
+  asks the Claude desktop app a question out loud (`ask_claude`).
 
 ## Requirements
 - Windows 10/11

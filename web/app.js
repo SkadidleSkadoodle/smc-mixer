@@ -288,6 +288,7 @@ function legendBase(id) {
     }
     case "desktop_reset": return `Reset desktop ${a.desktop || 1}`;
     case "brightness": return `Brightness ${a.step < 0 ? "down" : "up"}`;
+    case "ask_claude": return "Ask Claude" + ({ code: " Code", current: " (open chat)" }[a.app] || "");
     case "status_light_toggle": return `Claude light: ${live?.light_enabled === false ? "off" : "on"}`;
     case "status_light": return ({ waiting: "Claude: waiting on you", done: "Claude: done" })[live?.light] || "Claude status";
     case "run": return "Run " + (a.cmd || "").split(/[\\/ ]/).pop();
@@ -398,7 +399,7 @@ const TABS = {
 function tabOf(id) {
   if (getStrip(stripN(id))) return "strip";
   const a = get(id);
-  if (a && ["solo", "pause", "output_cycle", "headphones_or_mute", "status_light", "status_light_toggle", "brightness", "desktop_reset"].includes(a.action)) return "special";
+  if (a && ["solo", "pause", "output_cycle", "headphones_or_mute", "status_light", "status_light_toggle", "ask_claude", "brightness", "desktop_reset"].includes(a.action)) return "special";
   return !a ? "none" : (a.action === "run" || a.action === "open") ? "launch" : a.action;
 }
 const APPS = ["Spotify.exe", "chrome.exe", "Discord.exe", "steam.exe", "Telegram.exe", "msedge.exe", "firefox.exe", "obs64.exe", "vlc.exe", "Teams.exe", "Zoom.exe"];
@@ -532,7 +533,7 @@ function renderEditor() {
       `<p class="hint">Press once to mute, again to unmute. The button light follows the real mute state, even if you mute from Windows.</p>`;
   } else if (tab === "special") {
     const act = a?.action === "brightness" ? (a.step < 0 ? "brightness-" : "brightness+") : (a?.action || "solo"), n = a?.strip || c.strip || 1;
-    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["headphones_or_mute", "Headphones, or mute when they're off"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
+    const SP = [["solo", "Solo a strip"], ["pause", "Pause / play a strip"], ["output_cycle", "Switch audio output"], ["headphones_or_mute", "Headphones, or mute when they're off"], ["status_light", "Claude status light"], ["status_light_toggle", "Turn the Claude light feature on/off"], ["ask_claude", "Ask Claude out loud (hold)"], ["brightness+", "Monitor brightness up"], ["brightness-", "Monitor brightness down"], ["desktop_reset", "Reset desktop"]];
     const HINT = {
       solo: "Mutes every other strip so you only hear this one; press again to bring them back. Several strips can be soloed at once. Master and output devices are never muted. Your own M-button mutes are left alone.",
       pause: "Pauses whatever the strip is playing right now (a tab, Spotify, or any app with Windows media controls) and lights up. Press again to resume exactly what it paused.",
@@ -540,6 +541,7 @@ function renderEditor() {
       headphones_or_mute: "Headphones connected: switches to them, and stays on them if they're already playing. Headphones off: mutes and unmutes what this strip controls instead. The light stays on for 2 s after switching to the headphones, and blinks for 4 s when they aren't connected.",
       status_light: "Blinks while Claude is waiting on you and stays lit when it has finished a response. Press it to turn it off.",
       status_light_toggle: "Switches the Claude status light feature on or off. Lit while the feature is on. While it's off, the status light stays dark whatever Claude does.",
+      ask_claude: "Hold the button, ask your question, let go to send it. It opens the Claude app and uses the app's own dictation. The light blinks while Claude opens, stays on while it's listening (start talking then), and blinks again while it sends. If Claude never turned the microphone on, nothing is sent.",
       "brightness+": "Raises the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting).",
       desktop_reset: "Double press to reset virtual desktop 1. The button lights after the first press.",
       "brightness-": "Lowers the brightness of every monitor by 10% each press (over DDC/CI, so it changes the monitor's own backlight setting)."
@@ -547,6 +549,7 @@ function renderEditor() {
     body = `<div class="fieldrow"><label class="field"><span>Action</span><select id="spAction">${SP.map(([v, t]) => `<option value="${v}"${v === act ? " selected" : ""}>${t}</option>`).join("")}</select></label>
       ${act === "solo" || act === "pause" ? `<label class="field"><span>Strip</span><select id="spStrip">${[1,2,3,4,5,6,7,8].map(i => `<option value="${i}"${i === n ? " selected" : ""}>Strip ${i}${getStrip(i) ? " · " + esc(stripName(i)) : ""}</option>`).join("")}</select></label>` : ""}</div>
       <p class="hint">${HINT[act]}</p>
+      ${act === "ask_claude" ? `<div class="fieldrow"><label class="field"><span>Ask in</span><select id="askApp">${[["chat", "A new Claude chat"], ["code", "A new Claude Code session"], ["current", "Whatever is open in Claude"]].map(([v, t]) => `<option value="${v}"${v === (a?.app || "chat") ? " selected" : ""}>${t}</option>`).join("")}</select></label></div>` : ""}
       ${act === "output_cycle" ? outputPicker(a) : ""}`;
   } else if (tab === "pick_tab") {
     const n = a?.strip || c.strip || 5, st = getStrip(n);
@@ -643,6 +646,7 @@ function wireEditor() {
         : same ? { ...prev } : { action: act });          // same action picked again: keep its settings (desktop, force_after, devices)
       renderEditor();
     };
+    if (q("#askApp")) q("#askApp").onchange = () => { setAction(selected, { ...get(selected), action: "ask_claude", app: q("#askApp").value }); renderEditor(); };
     q("#spAction").onchange = save; if (q("#spStrip")) q("#spStrip").onchange = save;
   }
   ed.querySelectorAll("[data-outdev]").forEach(cb => cb.onchange = () => {

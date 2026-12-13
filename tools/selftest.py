@@ -271,6 +271,54 @@ check("and unmutes on the next press", not _muted[0])
 b.resolve_target, b.ent_mute_get, b.ent_mute_set = _sv
 AU.GetSpeakers, AU.SetDefaultDevice, b.audio.rescan = _saved
 
+# ---- ask_claude: hold to talk, let go to send ----
+import smc_ask
+class Desk:
+    """A pretend Claude app: the mic opens while Ctrl+D is held, after `fail` presses that don't take."""
+    def __init__(self, fail=0, sticky=False): self.log, self.front, self.mic, self.fail, self.sticky = [], True, False, fail, sticky
+    def open(self, url): self.log.append(url)
+    def claude_in_front(self): return self.front
+    def bring_claude(self): return True
+    def mic_open(self): return self.mic
+    def key(self, code, down):
+        self.log.append((code, down))
+        if code != 0x44: return
+        if down and self.fail: self.fail -= 1
+        elif self.sticky: self.mic = self.mic ^ down            # hold to record off: each press toggles
+        else: self.mic = down
+def ask(desk, hold=0.5, lose_focus=False, cancel=False):
+    q = smc_ask.AskClaude(desk); q.MIC_WAIT = 0.3
+    q.press(0, {"open_delay": 0, "send_delay": 0})
+    end = time.time() + 5
+    while q.state == "opening" and time.time() < end and hold: time.sleep(0.01)
+    time.sleep(hold); lit = q.led()
+    if lose_focus: desk.front = False
+    q.cancel() if cancel else q.release()
+    q.thread.join(10)
+    return q, lit
+ENTER, held = (0x0D, True), lambda d: [c for c in (0x11, 0x44) if d.log.count((c, True)) != d.log.count((c, False))]
+d = Desk(); q, lit = ask(d)
+check("ask_claude opens a new chat, listens while held, sends on release",
+      d.log == ["claude://claude.ai/new?surface=chat", (0x11, True), (0x44, True), (0x44, False), (0x11, False), ENTER, (0x0D, False)], str(d.log))
+check("ask_claude: light on while listening, off after", lit and q.state == "off" and not q.led())
+d = Desk(fail=1); ask(d)
+check("ask_claude tries again when the mic didn't open", ENTER in d.log and d.log.count((0x44, True)) == 2 and not held(d), str(d.log))
+d = Desk(fail=99); q, _ = ask(d)
+check("ask_claude sends nothing if Claude never listened", ENTER not in d.log and q.state == "failed" and not held(d), str(d.log))
+d = Desk(); ask(d, lose_focus=True)
+check("ask_claude doesn't press Enter in another window", ENTER not in d.log and not held(d), str(d.log))
+d = Desk(); ask(d, cancel=True)
+check("ask_claude: mixer unplugged mid-question sends nothing", ENTER not in d.log and not d.mic and not held(d), str(d.log))
+d = Desk(sticky=True); ask(d)
+check("ask_claude stops the mic when the app's hold to record is off", not d.mic and ENTER in d.log, str(d.log))
+d = Desk(); ask(d, hold=0)
+check("ask_claude: a quick tap never leaves the mic on", not d.mic and not held(d), str(d.log))
+_calls = []
+b.ask.press, b.ask.release = (lambda n, a: _calls.append("down")), (lambda: _calls.append("up"))
+b.cfg.setdefault("buttons", {})["rec1"] = {"action": "ask_claude"}; b.ask.note = 0
+b.on_button(0, True); b.on_button(0, False)
+check("ask_claude button passes on both press and release", _calls == ["down", "up"], str(_calls))
+
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
 sys.stdout.flush()
 os._exit(1 if fails else 0)          # background threads (media sessions, brightness) would keep it alive

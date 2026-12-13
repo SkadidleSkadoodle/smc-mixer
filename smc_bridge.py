@@ -424,6 +424,7 @@ class Smtc:
         except Exception: return None
 
 smtc = Smtc()
+import smc_ask                                       # hold-to-talk button for the Claude app
 import smc_ble                                       # Bluetooth MIDI + battery (shares the Smtc event loop)
 
 def media_to(key, app=None):
@@ -954,6 +955,8 @@ class Bridge:
         brightness.on_change = lambda: setattr(self, "status_due", True)
         self.desk_reset, self.reset_armed, self.reset_note = DesktopReset(self.link), 0, None
         self.holds = {}                                       # note -> pending press-and-hold timer
+        self.ask = smc_ask.AskClaude(smc_ask.Windows(pid_exe))   # hold a button, ask Claude out loud
+        self.ask_unmuted = False                              # the mic was muted before the question: mute it again after
         self._norm_log = {}                                   # exe -> last time its Windows level was put back
 
     def load_cfg(self):
@@ -1627,6 +1630,10 @@ class Bridge:
             if down: print(name)
             return
         a = self.cfg.get("buttons", {}).get(name, {})
+        if a.get("action") == "ask_claude":                   # needs the release too
+            if down: self.ask_press(note, a)
+            elif note == self.ask.note: self.ask.release()
+            return
         hold = a.get("hold")
         if isinstance(hold, dict) and hold.get("action"):
             # press-and-hold: holding for `secs` runs the hold action; a shorter press runs the normal one on release
@@ -1642,6 +1649,22 @@ class Bridge:
             return
         if not down: return
         self.do_button(name, note, a)
+
+    def ask_press(self, note, a):
+        if not self.ask.press(note, a): return               # still busy with the last question
+        try:
+            if self.audio.get_mute("mic"):
+                self.audio.set_mute("mic", False); self.ask_unmuted = True
+        except Exception as e: log.warning("ask claude, unmuting the mic: %s", e)
+
+    def drive_ask(self):
+        if self.ask.note is None: return
+        self.led(self.ask.note, self.ask.led())
+        if self.ask.state in ("opening", "listening"): return
+        if self.ask_unmuted:
+            self.ask_unmuted = False
+            self.audio.set_mute("mic", True)
+        if self.ask.state == "off" and not self.ask.busy(): self.ask.note = None
 
     def run_hold(self, note, name, hold):
         self.holds.pop(note, None)
@@ -2033,6 +2056,10 @@ class Bridge:
         if self.out and not self.learn:
             try: self.drive_light()
             except Exception as ex: log.warning("status light: %s", ex)
+        if not self.learn:
+            if not self.inp: self.ask.cancel()               # the release can't arrive any more
+            try: self.drive_ask()
+            except Exception as ex: log.warning("ask claude: %s", ex)
         if self.restart_pending and time.time() >= self.restart_pending:
             self.do_restart()
 
