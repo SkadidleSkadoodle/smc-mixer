@@ -956,8 +956,11 @@ class Bridge:
         self.desk_reset, self.reset_armed, self.reset_note = DesktopReset(self.link), 0, None
         self.holds = {}                                       # note -> pending press-and-hold timer
         self.ask = smc_ask.AskClaude(smc_ask.Windows(pid_exe))   # hold a button, ask Claude out loud
+        c = saved.get("ask_chat")
+        if isinstance(c, dict) and smc_ask.CHAT_ID.fullmatch(str(c.get("id"))): self.ask.chat = c
+        self.ask.on_chat = lambda: setattr(self, "state_dirty", True)
         self.ask_quiet_on = True                              # this question mutes the speakers while it listens
-        self.ask_quiet_done = False
+        self.ask_quiet_done, self.ask_learn_t = False, 0
         self.quieted = set(saved.get("quieted", []))         # outputs muted for a question, to be unmuted again
         self.ask_unmuted = False                              # the mic was muted before the question: mute it again after
         self._norm_log = {}                                   # exe -> last time its Windows level was put back
@@ -1846,6 +1849,11 @@ class Bridge:
     def api_light(self, state):
         return self.set_light(state)
 
+    def api_ask_new(self):
+        """The next question starts a new chat, and later ones stay in it."""
+        self.ask.new_chat(); self.status_due = True
+        return {"ask_chat": None}
+
     def api_light_enabled(self, on):
         return self.set_light_enabled(on)
 
@@ -1869,6 +1877,9 @@ class Bridge:
 
     # ----- once a second -----
     def tick(self):
+        if self.ask.sent_new and not self.ask.busy() and time.time() - self.ask_learn_t > 5:
+            self.ask_learn_t = time.time()
+            threading.Thread(target=self.ask.learn_chat, daemon=True).start()
         if self.reset_armed and time.time() - self.reset_armed > 1.5:     # not pressed twice in time: disarm
             self.reset_armed = 0; self.led(self.reset_note, False)
         if self.soloed or self.solo_muted:
@@ -1924,7 +1935,7 @@ class Bridge:
         self.state_t, self.state_dirty = time.time(), False
         picked = {str(n): st.picked for n, st in self.strips.items() if st.picked}
         try: _atomic_json(STATE_PATH, {"picked": picked, "apps": sorted(self.controlled_apps),
-                                       "light_enabled": self.light_enabled, "quieted": sorted(self.quieted)})
+                                       "light_enabled": self.light_enabled, "quieted": sorted(self.quieted), "ask_chat": self.ask.chat})
         except Exception as ex: log.warning("state save: %s", ex)
 
     def ent_playing(self, e):
@@ -2006,7 +2017,7 @@ class Bridge:
                 "leds": sorted(NOTES.get(n, f"note{n}") for n, on in self.leds.items() if on),
                 "knob_leds": self.update_knob_leds(),
                 "soloed": sorted(self.soloed), "paused": sorted(self.paused), "light": self.light,
-                "light_enabled": self.light_enabled,
+                "light_enabled": self.light_enabled, "ask_chat": self.ask.chat,
                 "output": next((nm for nm, i in self.audio.device_ids.items() if i == self.audio.default_id), None)}
         if data != self.last_status:
             self.last_status = data

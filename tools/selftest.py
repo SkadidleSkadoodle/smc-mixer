@@ -290,7 +290,8 @@ class Desk:
         else: self.mic = down
 def ask(desk, hold=0.5, lose_focus=False, cancel=False):
     q = smc_ask.AskClaude(desk); q.MIC_WAIT = 0.3
-    q.press(0, {"open_delay": 0, "send_delay": 0})
+    q.chat = getattr(desk, "chat", None)
+    q.press(0, {"app": "chat", "open_delay": 0, "send_delay": 0, **getattr(desk, "cfg", {})})
     end = time.time() + 5
     while q.state == "opening" and time.time() < end and hold: time.sleep(0.01)
     time.sleep(hold); lit = q.led()
@@ -315,6 +316,22 @@ d = Desk(sticky=True); ask(d)
 check("ask_claude stops the mic when the app's hold to record is off", not d.mic and ENTER in d.log, str(d.log))
 d = Desk(); ask(d, hold=0)
 check("ask_claude: a quick tap never leaves the mic on", not d.mic and not held(d), str(d.log))
+A, Z = "91366e3c-0000-4000-8000-0c820055e481", "f7543b25-0000-4000-8000-6226d16de2b0"
+d = Desk(); d.cfg, d.chat = {"app": "same"}, {"id": A, "title": "x"}; ask(d)
+check("ask_claude same chat: reopens the remembered chat", d.log[0] == "claude://claude.ai/chat/" + A and ENTER in d.log, str(d.log))
+d = Desk(); d.cfg = {"app": "same"}; q, _ = ask(d)
+check("ask_claude same chat: the first question starts one", d.log[0] == smc_ask.URLS["chat"] and q.sent_new and not q.chat)
+d.recent_chats = lambda: [(Z, "older", q.sent_new - 60)]
+q.learn_chat(); _none = q.chat
+d.log.clear(); d.recent_chats = lambda: [(Z, "older", q_sent - 60), (A, "mine", q_sent + 0.1)]; q_sent = q.sent_new
+q.learn_chat()
+check("ask_claude learns the chat it started, not an older one", _none is None and q.chat == {"id": A, "title": "mine"}, str(q.chat))
+os.environ["LOCALAPPDATA"], _lad = TMP, os.environ["LOCALAPPDATA"]
+_p = os.path.join(TMP, "Claude-Data", "claude_x", "Session Storage"); os.makedirs(_p)
+with open(os.path.join(_p, "1.log"), "wb") as f:
+    f.write(b"junk" + ('[{"key":"chat:%s","kind":"chat","href":"/chat/%s","title":"T","at":5000},{"key":"chat:nope","at":1}]' % (A, A)).encode("utf-16-le"))
+check("the app's recent chats list is read", smc_ask.recent_chats() == [(A, "T", 5.0)], str(smc_ask.recent_chats()))
+os.environ["LOCALAPPDATA"] = _lad
 class MicDesk(smc_ask.Windows):
     """The microphone check itself, on fake recording sessions."""
     def __init__(self, sessions):

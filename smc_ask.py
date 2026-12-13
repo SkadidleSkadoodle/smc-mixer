@@ -7,12 +7,29 @@ The app treats the shortcut as hold-to-talk when it's held for 0.5 s or more, an
 The app's recording session in Windows' mixer tells us whether Claude is really listening: nothing is sent unless it
 was. (Windows' microphone privacy list has no start/stop times for the Claude app, so that can't be used.) Keys are only pressed while a Claude window is in front (Ctrl+D is "bookmark" in Chrome).
 """
-import ctypes, logging, os, threading, time
+import ctypes, glob, json, logging, os, re, threading, time
 from ctypes import wintypes
 
 log = logging.getLogger()
 user32 = ctypes.windll.user32
 URLS = {"chat": "claude://claude.ai/new?surface=chat", "code": "claude://code/new", "current": None}
+CHAT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+RECENTS = r"%LOCALAPPDATA%\Claude-Data\claude_*\Session Storage\*.log"
+
+def recent_chats():
+    """[(id, title, unix time)] from the app's own list of recently opened chats. The app has no other way to say
+    which chat it just made. Empty if a later version keeps the list somewhere else."""
+    out = {}
+    for p in glob.glob(os.path.expandvars(RECENTS)):
+        try:
+            with open(p, "rb") as f: text = f.read().replace(b"\0", b"").decode("utf-8", "replace")
+        except OSError: continue
+        for m in re.finditer(r'\{"key":"chat:[^{}]*\}', text):
+            try:
+                c = json.loads(m.group(0)); cid = c["key"][5:]
+                if CHAT_ID.fullmatch(cid): out[(cid, c["at"])] = (cid, c.get("title") or "", c["at"] / 1000)
+            except (ValueError, KeyError, TypeError): pass
+    return list(out.values())
 VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "enter": 0x0D, "space": 0x20,
       **{f"f{i}": 0x6F + i for i in range(1, 13)}}
 
@@ -28,6 +45,7 @@ class Windows:
     def __init__(self, pid_exe): self.pid_exe, self.mics, self.used = pid_exe, [], {}
 
     def open(self, url): os.startfile(url)
+    def recent_chats(self): return recent_chats()
 
     def _exe(self, hwnd):
         pid = wintypes.DWORD()
@@ -101,6 +119,23 @@ class AskClaude:
     def __init__(self, desk):
         self.desk, self.state, self.state_t, self.note = desk, "off", 0.0, None
         self.up, self.cancelled, self.thread = threading.Event(), False, None
+        self.chat = None                                     # {"id", "title"} of the chat app = "same" keeps using
+        self.sent_new = None                                 # when the question that started that chat was sent
+        self.on_chat = lambda: None                          # called when self.chat changes
+
+    def new_chat(self):
+        self.chat = self.sent_new = None
+        self.on_chat()
+
+    def learn_chat(self):
+        """Find the chat the last question started: the app stamps it within a second or so of the send."""
+        if self.chat or not self.sent_new: return
+        near = [(abs(t - self.sent_new), cid, title) for cid, title, t in self.desk.recent_chats() if -2 <= t - self.sent_new <= 20]
+        if near:
+            _, cid, title = min(near)
+            self.chat, self.sent_new = {"id": cid, "title": title}, None
+            log.info("ask claude: questions now go to the chat %r", title or cid)
+            self.on_chat()
 
     def busy(self): return bool(self.thread and self.thread.is_alive())
 
@@ -146,7 +181,14 @@ class AskClaude:
 
     def _ask(self, a):
         d = self.desk
-        url = URLS[a.get("app", "chat")]
+        app, starts = a.get("app", "same"), False
+        if app == "same":
+            self.learn_chat()
+            if self.chat: url = "claude://claude.ai/chat/" + self.chat["id"]
+            # just started and not in the app's list yet: the list is written when you leave a chat, so it's still open
+            elif self.sent_new and time.time() - self.sent_new < 3600: url = None
+            else: url, starts = URLS["chat"], True
+        else: url = URLS[app]
         keys = [vk(k) for k in str(a.get("keys", "ctrl+d")).split("+")]
         d.begin()
         if d.mic_open(): return "Claude is already listening"
@@ -185,5 +227,6 @@ class AskClaude:
         time.sleep(float(a.get("send_delay", 1.5)))                       # the last words are still being transcribed
         if not d.claude_in_front(): return "Claude isn't in front any more, the text is in its box"
         d.key(VK["enter"], True); d.key(VK["enter"], False)
+        if starts: self.sent_new = time.time()
         log.info("ask claude: sent")
         return None

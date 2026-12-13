@@ -182,6 +182,7 @@ def make_handler(api):
                 "/api/light": lambda d: api.b.api_light(d.get("state", "off")),
                 "/api/output/next": lambda d: api.b.api_output(),
                 "/api/reset": lambda d: api.b.api_reset(),
+                "/api/ask/new": lambda d: api.b.api_ask_new(),
                 "/api/light/enabled": lambda d: api.b.api_light_enabled(bool(d.get("enabled", True))),
                 "/api/extension/reload": lambda d: api.b.api_reload_extension(),
             }
