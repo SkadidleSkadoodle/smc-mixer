@@ -251,3 +251,13 @@ pre.toml{background:var(--panel);border:1px solid var(--line);border-radius:10px
 .vcol{display:flex;flex-direction:column;gap:20px;min-width:0}
 .vcol .card{max-width:none;width:auto}
 .vsteps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px} .vsteps code{font-family:var(--f-mono);font-size:12.5px;overflow-wrap:anywhere}
+
+/* virtual mixer ("Play the mixer"): the drawn controls drive the bridge like the real ones */
+.playbar{display:flex;align-items:center;gap:12px;margin:0 0 8px}
+.device.play{touch-action:none;user-select:none;box-shadow:0 0 0 2px var(--led),0 14px 30px -18px rgba(0,0,0,.6)}
+.device.play .ctl[aria-pressed="true"]{outline:none;box-shadow:none}
+.device.play .knob{cursor:ns-resize}
+.device.play .fader{cursor:grab}
+.device.play .fader.drag{cursor:grabbing}
+.device.play .cap-btn.down{transform:translateY(2px);box-shadow:0 0 0 var(--cap-edge),0 1px 2px rgba(0,0,0,.4)}
+.device.play .cap-btn.down.lit{box-shadow:0 0 0 var(--cap-edge),0 0 12px rgba(255,176,46,.45)}

@@ -334,14 +334,97 @@ function buildDevice() {
     <div class="row" style="margin-top:6px">${scrib}</div>
     <div class="bottom"><div class="group">${tp}</div><div class="group nav-grp">${nv}</div></div>`;
   dev.addEventListener("click", e => {
+    if (playing) return;
     const b = e.target.closest(".ctl"); if (!b) return;
     select(b.dataset.id);
   });
+  setupPlay();
+}
+
+/* ---------- virtual mixer: drive the bridge from the drawn controls (POST /api/sim) ---------- */
+let playing = false;
+const faderDrag = new Set();                                     // strips whose cap follows the mouse, not the live status
+const sim = body => api("/api/sim", { method: "POST", body: JSON.stringify(body) }).catch(e => toast(`Virtual mixer: ${e.message}`));
+function setPlay(on) {
+  playing = on;
+  const sw = document.getElementById("playSwitch");
+  sw.setAttribute("aria-checked", String(on));
+  document.getElementById("playHint").hidden = !on;
+  dev.classList.toggle("play", on);
+  renderDevice();
+}
+function setupPlay() {
+  document.getElementById("playSwitch").onclick = () => setPlay(!playing);
+  // faders: absolute, sent at most every 40 ms while dragging and once more on release
+  dev.addEventListener("pointerdown", e => {
+    if (!playing || e.button !== 0) return;
+    const f = e.target.closest(".fader"), k = e.target.closest(".knob"), b = e.target.closest(".cap-btn");
+    if (!f && !k && !b) return;
+    e.preventDefault();
+    const el = f || k || b; el.setPointerCapture(e.pointerId);
+    if (f) faderGesture(f, e); else if (k) knobGesture(k, e); else buttonGesture(b, e);
+  });
+  dev.addEventListener("wheel", e => {
+    if (!playing) return;
+    const k = e.target.closest(".knob"); if (!k) return;
+    e.preventDefault();
+    sim({ kind: "knob", n: stripN(k.dataset.id), value: e.deltaY < 0 ? 1 : -1 });
+  }, { passive: false });
+}
+function faderGesture(f, e) {
+  const n = stripN(f.dataset.id), cap = f.querySelector(".cap"), r = f.getBoundingClientRect();
+  const posAt = y => Math.min(1, Math.max(0, (r.bottom - y - 10) / (r.height * 0.9)));
+  let pos = posAt(e.clientY), sent = null, timer = null;
+  faderDrag.add(n); f.classList.add("drag");
+  const show = () => { cap.style.setProperty("--pos", pos * 90 + "%"); const fp = dev.querySelector(`[data-fpct="${n}"]`); if (fp) { fp.textContent = pct(faderVol(pos, n)); fp.classList.remove("est"); } };
+  const send = () => { timer = null; if (pos !== sent) { sent = pos; sim({ kind: "fader", n, value: +pos.toFixed(4) }); } };
+  const queue = () => { show(); if (!timer) timer = setTimeout(send, 40); };
+  queue();
+  const move = ev => { pos = posAt(ev.clientY); queue(); };
+  const up = () => {
+    f.removeEventListener("pointermove", move); f.removeEventListener("pointerup", up); f.removeEventListener("pointercancel", up);
+    clearTimeout(timer); send(); f.classList.remove("drag");
+    setTimeout(() => faderDrag.delete(n), 400);                  // let the bridge's status catch up before it moves the cap again
+  };
+  f.addEventListener("pointermove", move); f.addEventListener("pointerup", up); f.addEventListener("pointercancel", up);
+}
+// knobs: drag up = clockwise, one click per 8 px; a click without dragging pushes the knob (knobN_push)
+function knobGesture(k, e) {
+  const n = stripN(k.dataset.id), y0 = e.clientY;
+  let done = 0, moved = false, pend = 0, timer = null;
+  const flush = () => { timer = null; if (pend) { sim({ kind: "knob", n, value: pend }); pend = 0; } };
+  const move = ev => {
+    const clicks = Math.trunc((y0 - ev.clientY) / 8);
+    if (Math.abs(y0 - ev.clientY) > 3) moved = true;
+    if (clicks !== done) { pend += clicks - done; done = clicks; if (!timer) timer = setTimeout(flush, 50); }
+  };
+  const up = ev => {
+    k.removeEventListener("pointermove", move); k.removeEventListener("pointerup", up); k.removeEventListener("pointercancel", up);
+    clearTimeout(timer); flush();
+    if (!moved && ev.type === "pointerup") sim({ kind: "button", name: `knob${n}_push`, down: true }).then(() => sim({ kind: "button", name: `knob${n}_push`, down: false }));
+  };
+  k.addEventListener("pointermove", move); k.addEventListener("pointerup", up); k.addEventListener("pointercancel", up);
+}
+// buttons: press on pointer down, release on pointer up, so holds (ask Claude, hibernate) work like the real ones
+// Shift+click latches a button down until the next click (for an ask button: the Claude app takes the focus)
+const latched = new Set();
+function buttonGesture(b, e) {
+  const name = b.dataset.id;
+  if (latched.has(name)) { latched.delete(name); b.classList.remove("down"); sim({ kind: "button", name, down: false }); return; }
+  b.classList.add("down");
+  if (e.shiftKey) { latched.add(name); sim({ kind: "button", name, down: true }); return; }
+  const pressed = sim({ kind: "button", name, down: true });
+  const up = () => {
+    b.removeEventListener("pointerup", up); b.removeEventListener("pointercancel", up);
+    b.classList.remove("down");
+    pressed.then(() => sim({ kind: "button", name, down: false }));
+  };
+  b.addEventListener("pointerup", up); b.addEventListener("pointercancel", up);
 }
 function renderDevice() {
   dev.querySelectorAll(".ctl").forEach(b => {
     const id = b.dataset.id;
-    b.setAttribute("aria-pressed", String(id === selected));
+    b.setAttribute("aria-pressed", String(!playing && id === selected));
     if (b.classList.contains("cap-btn")) { b.classList.toggle("set", !!get(id)); b.classList.toggle("lit", !!live?.leds?.includes(id)); b.title = `${C[id].name}: ${legend(id) || "Not assigned"}`; }
     else b.title = `${C[id].name}: ${legend(id) || "Not assigned"}`;
   });
@@ -388,12 +471,13 @@ function renderLiveDevice() {
       kv.title = kv.classList.contains("off") ? "Volume (knob has moved it away from the fader)" : "Volume";
     }
     if (!bk) knob.style.setProperty("--rot", (181 + (vol ?? 0) * 358) + "deg");
-    cap.style.setProperty("--pos", (capAt * 90) + "%");
+    if (faderDrag.has(n)) { /* the mouse has this fader */ }
+    else { cap.style.setProperty("--pos", (capAt * 90) + "%");
     if (fp) {
       fp.textContent = pct(fad != null ? faderVol(fad, n) : 0);
       fp.classList.toggle("est", fad == null);
       fp.title = fad == null ? "Fader not moved since the bridge started" : `Fader at ${pct(fad)} of its travel gives ${pct(faderVol(fad, n))}`;
-    }
+    } }
     const selCap = dev.querySelector(`[data-id="select${n}"]`); if (selCap) selCap.classList.toggle("wait", !!lv?.waiting);
     if (!getStrip(n)) { sub.textContent = ""; continue; }
     if (!lv) { sub.textContent = live ? "not running" : stripKind(n); continue; }

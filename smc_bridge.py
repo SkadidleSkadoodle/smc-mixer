@@ -1502,8 +1502,9 @@ class Bridge:
         return True
 
     def led(self, note, on):
-        if self.out and self.leds.get(note) != on:
-            self.out.send(mido.Message("note_on", note=note, velocity=127 if on else 0))
+        # Kept without a mixer too, so the Launcher's virtual mixer shows the lights (connecting clears it anyway)
+        if self.leds.get(note) != on:
+            if self.out: self.out.send(mido.Message("note_on", note=note, velocity=127 if on else 0))
             self.leds[note] = on
             self.status_due = True
 
@@ -2288,6 +2289,25 @@ class Bridge:
         text = dump_config(cfg)
         self._write_cfg_text(text)
         return {"section": section, "key": key, "value": value}
+
+    def api_sim(self, kind, n=None, value=None, name=None, down=None):
+        """The Launcher's virtual mixer: the same handlers a real fader, knob or button runs, without the hardware."""
+        if kind == "fader":
+            n = int(n)
+            if not 1 <= n <= 8: raise ValueError("fader 1-8")
+            self.on_fader(n, round(clamp(float(value)) * (8064 + 8192) - 8192))
+        elif kind == "knob":
+            n, d = int(n), max(-63, min(63, int(value)))
+            if not 1 <= n <= 8: raise ValueError("knob 1-8")
+            if d: self.on_knob(n, d if d > 0 else 64 - d)
+        elif kind == "button":
+            note = NAME_TO_NOTE.get(str(name))
+            if note is None or 104 <= note <= 111: raise ValueError(f"no button called {name}")
+            if down: log.info("virtual mixer: %s", name)
+            self.on_button(note, bool(down))
+        else: raise ValueError("kind is fader, knob or button")
+        self.status_due = True
+        return {}
 
     def api_set_volume(self, n, vol):
         st = self.strip(n)

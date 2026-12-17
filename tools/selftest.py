@@ -1099,6 +1099,22 @@ _mx = object.__new__(smc_mics.AllMics); _mx.time = {"a": 5, "b": 5, "c": 5, "d":
 _mx.level = {"a": [[1] * 50 + [2000] * 50, 14000, 0], "b": [[1] * 50 + [9000] * 50, 32767, 400], "c": [[1] * 50 + [90] * 50, 500, 0], "d": [[1], 1, 0]}
 check("the log says whether a microphone's sensitivity fits", [x.split(": ")[1] for x in _mx.loudness().split("; ")] == ["fine", "too loud, distorts", "very quiet"], _mx.loudness())
 
+# ---- the Launcher's virtual mixer (POST /api/sim) runs the same handlers as the hardware ----
+_calls = []; _sv = (b.on_fader, b.on_knob, b.on_button, b.out)
+b.on_fader = lambda i, p: _calls.append(("f", i, round((p + 8192) / (8064 + 8192), 3)))
+b.on_knob = lambda i, v: _calls.append(("k", i, v if v < 64 else -(v - 64)))
+b.on_button = lambda n, d: _calls.append(("b", n, d))
+b.api_sim("fader", 3, 0.5); b.api_sim("fader", 1, 1.4); b.api_sim("knob", 2, -3); b.api_sim("knob", 2, 5); b.api_sim("knob", 2, 0)
+b.api_sim("button", name="select7", down=True); b.api_sim("button", name="select7", down=False); b.api_sim("button", name="knob4_push", down=True)
+def _raises(f):
+    try: f(); return False
+    except ValueError: return True
+_bad = [n for n in ("fader1_touch", "nope") if not _raises(lambda: b.api_sim("button", name=n, down=True))]
+b.on_fader, b.on_knob, b.on_button = _sv[:3]
+check("virtual mixer: faders, knobs and buttons reach the same handlers", _calls == [("f", 3, 0.5), ("f", 1, 1.0), ("k", 2, -3), ("k", 2, 5), ("b", 30, True), ("b", 30, False), ("b", 35, True)] and not _bad, str((_calls, _bad)))
+b.out = None; b.leds = {}; b.led(5, True); _l = dict(b.leds); b.led(5, False); b.out = _sv[3]
+check("virtual mixer: lights are tracked without a mixer connected", _l == {5: True} and b.leds == {5: False}, str(_l))
+
 print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED: ' + '; '.join(fails)}")
 sys.stdout.flush()
 os._exit(1 if fails else 0)          # background threads (media sessions, brightness) would keep it alive

@@ -188,6 +188,7 @@ def make_handler(api):
             if slow: return self._run(slow, False)
             routes = {
                 "/api/config/patch": lambda d: api.b.api_patch_config(d.get("section"), d.get("key"), d.get("value")),
+                "/api/sim": lambda d: api.b.api_sim(d.get("kind"), d.get("n"), d.get("value"), d.get("name"), d.get("down")),
                 "/api/volume": lambda d: api.b.api_set_volume(int(d["strip"]), float(d["volume"])),
                 "/api/pick": lambda d: api.b.api_pick(int(d["strip"]), d.get("tab_id"), d.get("title"), d.get("mode")),
                 "/api/restart": lambda d: api.b.api_restart(),
