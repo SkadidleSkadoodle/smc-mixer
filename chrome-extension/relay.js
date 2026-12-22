@@ -24,6 +24,9 @@
     chrome.runtime.sendMessage({ type: "hello" }).then(r => { if (r && typeof r.v === "number") setVol(r.v); }).catch(() => {});
   } catch (e) {}
 
+  // taps.js: a play/pause that came from outside the page (headphones, media keys)
+  document.addEventListener("smc-hand", () => send({ type: "hand" }));
+
   let last = 0;
   addEventListener("pointerdown", () => {
     const t = Date.now(); if (t - last < 400) return; last = t;

@@ -2,13 +2,13 @@
 
 parse() turns the recognized words into (what, details) or None (then it's a question for Claude). It has to match the
 whole sentence, so "what song should I play next" never becomes "next song". Quick runs them for the bridge: everything
-that touches audio happens on the bridge's thread, slow things (Spotify, Spanwall) on their own.
+that touches audio happens on the bridge's thread, slow things (Spotify, Snapmural) on their own.
 """
 import datetime, difflib, json, logging, os, re, threading, time, urllib.request
 import smc_chirp, smc_spotify
 
 log = logging.getLogger()
-SPANWALL = "http://127.0.0.1:47920"
+SNAPMURAL = "http://127.0.0.1:47920"
 ONES = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), range(20)))
 TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10)))
 
@@ -126,6 +126,7 @@ RULES = [(re.compile("(?:" + p + r")\Z"), f) for p, f in (
     (r"(?:(?:set|put|change|switch) )?(?:the |my )?wall ?paper (?:to )?(?:the |an? )?(.+)", lambda m: ("wallpaper", m[1])),
     (r"(?:stop|turn off) (?:listening|hey \w+)|go to sleep", lambda m: ("listen", False)),
     (r"never ?mind|cancel(?: that)?|forget it|nothing", lambda m: ("nothing", None)),
+    (r"(?:(?:run|execute|do|initiate|start) )?order (?:66|6 6)", lambda m: ("order66", None)),     # does what the desktop_reset button does
 )]
 # only with Spotify connected (smc_spotify_api), otherwise these are questions for Claude. Song names keep their own words
 THIS = r"(?:this|this (?:song|track|one)|the (?:current )?song|it|that song)"
@@ -146,7 +147,7 @@ NOT_PLAY = re.compile(r"\b(something|anything|similar|video|youtube|movie|game|s
 STARTS = ("pause", "stop", "play", "resume", "continue", "unpause", "start", "keep playing", "next", "skip", "go to", "go back", "previous", "last song", "set", "turn", "put",
           "volume", "music", "spotify", "louder", "quieter", "a bit", "a little", "mute", "unmute", "brightness", "screen", "monitor", "brighter", "dimmer", "darker", "make it",
           "switch", "change", "use", "timer", "remind me", "alarm", "wake me", "cancel", "clear", "how much time", "how much longer", "how long", "what time", "what day", "what's the time", "what's the date",
-          "wallpaper", "never mind", "nevermind", "another", "new", "random", "an", "half", "forget it", "nothing", "show", "delete", "remove", "add", "save", "queue", "cube", "cue", "q ", "like this", "i like", "heart", "shuffle", "move", "what song", "what's playing", "what is playing", "what's this song", "what is this song", "who", "take")
+          "wallpaper", "order", "run", "execute", "do order", "initiate", "never mind", "nevermind", "another", "new", "random", "an", "half", "forget it", "nothing", "show", "delete", "remove", "add", "save", "queue", "cube", "cue", "q ", "like this", "i like", "heart", "shuffle", "move", "what song", "what's playing", "what is playing", "what's this song", "what is this song", "who", "take")
 
 def scene_name(key): return key.replace("_", " ").lower()
 
@@ -157,7 +158,7 @@ def closest(name, names, least=0.7):
     return flat[got[0]] if got else None
 
 def parse(text, scenes=(), walls=(), spotify=False):
-    """text: what was said after "hey Claude". scenes: their names in the config, walls: Spanwall's live scenes."""
+    """text: what was said after "hey Claude". scenes: their names in the config, walls: Snapmural's live scenes."""
     t = clean(text)
     if not t: return None
     if spotify:
@@ -196,26 +197,26 @@ def could(text, scenes=()):
 def hint(scenes=(), walls=()):
     """Words Whisper should expect: it spells what it has been shown."""
     s = ", ".join(scene_name(k) for k in scenes)
-    return "Pause. Next song. Volume 30. Set a timer for 10 minutes. Remind me at 6 PM. Play Daft Punk. Brightness 50. Switch to speakers. Next wallpaper. Add this song to my gym playlist." + (f" {s}." if s else "") + (" " + ", ".join(walls[:25]) + " wallpaper." if walls else "")
+    return "Pause. Next song. Volume 30. Set a timer for 10 minutes. Remind me at 6 PM. Play Daft Punk. Brightness 50. Switch to speakers. Next wallpaper. Order 66. Add this song to my gym playlist." + (f" {s}." if s else "") + (" " + ", ".join(walls[:25]) + " wallpaper." if walls else "")
 
-# ----- Spanwall -----
-def spanwall(path, body=None, timeout=20):
-    r = urllib.request.Request(SPANWALL + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
+# ----- Snapmural -----
+def snapmural(path, body=None, timeout=20):
+    r = urllib.request.Request(SNAPMURAL + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(r, timeout=timeout) as f: return json.loads(f.read() or b"{}")
 
 def walls():
-    """{spoken name: scene} of Spanwall's live wallpapers; empty when it isn't running."""
-    try: return {s["name"].replace("-", " "): s["name"] for s in spanwall("/api/live", timeout=2).get("scenes") or []}
-    except Exception as e: log.debug("spanwall: %s", e); return {}
+    """{spoken name: scene} of Snapmural's live wallpapers; empty when it isn't running."""
+    try: return {s["name"].replace("-", " "): s["name"] for s in snapmural("/api/live", timeout=2).get("scenes") or []}
+    except Exception as e: log.debug("snapmural: %s", e); return {}
 
 def set_wall(what):
-    if what in ("next", "previous"): return spanwall("/api/slideshow/next", {"back": what == "previous"})
-    if what == "still": return spanwall("/api/live", {"enabled": False})
+    if what in ("next", "previous"): return snapmural("/api/slideshow/next", {"back": what == "previous"})
+    if what == "still": return snapmural("/api/live", {"enabled": False})
     if re.search(r"\.(jpe?g|png|webp|bmp)$", what, re.I):
-        path = what if os.path.isabs(what) else next((i["path"] for i in spanwall("/api/wallpapers").get("images") or [] if i["name"].lower() == what.lower()), None)
+        path = what if os.path.isabs(what) else next((i["path"] for i in snapmural("/api/wallpapers").get("images") or [] if i["name"].lower() == what.lower()), None)
         if not path: raise ValueError(f"no wallpaper called {what}")
-        return spanwall("/api/apply", {"images": [path], "mode": "span"})
-    return spanwall("/api/live", {"enabled": True, "scene": what.replace(" ", "-")})
+        return snapmural("/api/apply", {"images": [path], "mode": "span"})
+    return snapmural("/api/live", {"enabled": True, "scene": what.replace(" ", "-")})
 
 # ----- doing it -----
 class Quick:
@@ -226,7 +227,7 @@ class Quick:
         self.refresh()
 
     def refresh(self):
-        """Spanwall's scene names, asked in the background."""
+        """Snapmural's scene names, asked in the background."""
         def go(): self.walls = walls() or self.walls
         threading.Thread(target=go, daemon=True).start()
 
@@ -258,6 +259,12 @@ class Quick:
     fail = None                                               # what went wrong on another thread: drive() says it
 
     def _nothing(self, d): return "never mind", None
+    def _order66(self, d):
+        """"Order 66": the desktop_reset button without its second press. It only runs as a whole sentence."""
+        a = next((a for a in self.b.cfg.get("buttons", {}).values() if a.get("action") == "desktop_reset"), None)
+        if not a: return "order 66: no button does desktop_reset", "No button is set up to close the desktop."
+        self.b.desk_reset.run(int(a.get("desktop", 1)), float(a.get("force_after", 2)), bool(a.get("dry")))
+        return f"order 66: closing desktop {int(a.get('desktop', 1))}", None
     def _listen(self, on): self.b.set_wake(on); return "stopped listening", None
     def _music(self, key): self._later("the music", lambda: self.smtc.command("Spotify.exe", key)); return f"music: {key}", None
     def _song(self, name):

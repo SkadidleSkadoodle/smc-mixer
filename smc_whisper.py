@@ -1,7 +1,7 @@
 """The recognizer behind smc_wake.py: a small Whisper model (faster-whisper, offline, CPU) in its own process, so its
 memory (about 135 MB) is gone when "hey Claude" is off. Idle until something is said.
 
-One line in: base64 of 16 kHz 16-bit mono sound, then | and words to expect when a whole sentence is wanted. One line
+One line in: base64 of 16 kHz 16-bit mono sound, then | and words to expect when a whole sentence is wanted (just - : no hint at all, for telling what any sound says). One line
 out: wake|foil|none, the confidence (0-1) and the words. --model NAME, --words "hey claude|hi claude". Ends when the bridge closes its input. The model is downloaded by hand once: py -3.12 smc_whisper.py --get [--model base.en]
 """
 import base64, os, re, sys
@@ -31,7 +31,7 @@ def judge(model, x, expect=""):
     x = x.astype(np.float32)
     x = np.concatenate([np.zeros(3200), x * (0.3 / max(1.0, float(np.abs(x).max()))), np.zeros(4800)]).astype(np.float32)
     got = list(model.transcribe(x, language="en", beam_size=1, without_timestamps=True, max_new_tokens=48 if expect else 12, temperature=0,
-                                initial_prompt=HINT + " " + expect if expect else HINT, condition_on_previous_text=False)[0])
+                                initial_prompt=None if expect == "-" else HINT + " " + expect if expect else HINT, condition_on_previous_text=False)[0])
     text = " ".join(s.text.strip() for s in got)
     if not text: return "none", 0.0, ""
     return "wake" if WORD.match(text) else "foil", float(np.exp(got[0].avg_logprob)), text

@@ -41,9 +41,9 @@ class Voice:
         return out
 
     def wallpapers(self):
-        """Spanwall's animated scenes and pictures, for the scene editor. Asked at most once a minute."""
+        """Snapmural's animated scenes and pictures, for the scene editor. Asked at most once a minute."""
         if time.time() - self.walls[1] > 60:
-            try: pics = [i["name"] for i in smc_commands.spanwall("/api/wallpapers", timeout=3).get("images") or []]
+            try: pics = [i["name"] for i in smc_commands.snapmural("/api/wallpapers", timeout=3).get("images") or []]
             except Exception: pics = []
             self.walls = (pics, time.time()); self.b.quick.refresh()
         return {"live": sorted(self.b.quick.walls), "pictures": self.walls[0]}

@@ -33,6 +33,7 @@ class Ears:
     """The recognizer, in its own process so it can't take the bridge down: a small Whisper model (smc_whisper.py), or
     Windows' own (smc_wake.ps1) without it. Whisper also understands soft speech and takes about 0.3 s per try."""
     def __init__(self, words=WORDS, model="tiny.en"):
+        self.lock = threading.Lock()                          # replies use it too (smc_follow.py)
         self.can, self.p = True, None                         # can: understands whole sentences too
         here = os.path.dirname(os.path.abspath(__file__))
         for self.name, cmd, self.least in (("Whisper", [sys.executable, os.path.join(here, "smc_whisper.py"), "--model", model, "--words", "|".join(words)], 0.0),
@@ -47,8 +48,9 @@ class Ears:
         x = x.astype(np.float32) * (9000 / max(1.0, float(np.abs(x).max())))
         x = np.concatenate([np.zeros(4800), x, np.zeros(8000)])
         x += np.random.default_rng(0).normal(0, 5, len(x))    # Windows' one expects some hiss: dead silence confuses it
-        self.p.stdin.write(base64.b64encode(x.astype(np.int16).tobytes()).decode() + ("|" + expect.replace("\n", " ") if expect else "") + "\n"); self.p.stdin.flush()
-        kind, conf, text = (self.p.stdout.readline().strip() or "none|0|").split("|", 2)
+        with self.lock:
+            self.p.stdin.write(base64.b64encode(x.astype(np.int16).tobytes()).decode() + ("|" + expect.replace("\n", " ") if expect else "") + "\n"); self.p.stdin.flush()
+            kind, conf, text = (self.p.stdout.readline().strip() or "none|0|").split("|", 2)
         if self.p.poll() is not None: raise RuntimeError("the speech recognizer stopped")
         return kind == "wake" and float(conf) >= self.least, float(conf), text
     def close(self):

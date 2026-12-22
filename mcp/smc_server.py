@@ -146,7 +146,8 @@ def smc_quick(text: str, run: bool = True) -> dict:
     """Do one of the mixer's quick commands, written the way it would be said: "play one more time daft punk" (starts it in
     the Spotify app), "next song", "volume 30", "turn the music down", "brightness 50", "set screen 2 to 30",
     "switch to speakers", "set a timer for 10 minutes for pasta", "remind me at 6 pm to call home", "cancel the timer",
-    "next wallpaper", "koi pond wallpaper", or a scene's name ("movie mode"). run false: only says what it would do.
+    "next wallpaper", "koi pond wallpaper", "order 66" (closes every window on virtual desktop 1 at once, like the Stop
+    button: only when the user says so; then run it and answer nothing, no smc_speak), or a scene's name ("movie mode"). run false: only says what it would do.
     command null = not understood, nothing was done. Scenes live in [scenes] of the config (smc_get_config), one per key:
     {"brightness": 40 or [100, 88, 92], "volume": 30, "output": "Speakers", "music": "play"|"pause", "song": "lofi beats",
     "music_volume": 40, "wallpaper": "koi pond", "say": "Enjoy."}; change one with smc_set_scene."""

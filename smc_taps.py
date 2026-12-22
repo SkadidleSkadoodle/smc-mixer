@@ -4,11 +4,11 @@ Windows hands a headphones' play/pause straight to the app that plays, without a
 from. So what shows is an app that pauses and plays again (or the other way round) shortly after, while nobody touched the
 keyboard, the mouse or the mixer. The music ends up as it was. The headphones' microphone only opens then.
 """
-import ctypes, logging, threading, time
+import asyncio, ctypes, logging, threading, time
 from collections import deque
 from ctypes import wintypes as w
 import numpy as np
-import smc_ask, smc_mics
+import smc_ask, smc_follow, smc_mics
 
 log = logging.getLogger()
 PLAYING, PAUSED = 4, 5
@@ -16,7 +16,7 @@ PLAYING, PAUSED = 4, 5
 class Pairs:
     """Finds the two double taps. toggle() gets every change between playing and paused."""
     LEAST, MOST, HANDS = 0.4, 5.0, 0.7                        # s between them (apps flicker for 0.1 s between songs); s after the keyboard or mouse that still counts as done there
-    def __init__(self): self.state, self.last = {}, None
+    def __init__(self): self.state, self.last, self.pair = {}, None, ()     # pair: (app, t) of the two that counted
     def toggle(self, app, status, title, t, hands=99.0):
         """hands: s since the keyboard, mouse or mixer was used. Returns "go", why it doesn't count, or None."""
         was, self.state[app] = self.state.get(app), status
@@ -29,7 +29,7 @@ class Pairs:
             self.last = None; return "too fast for two double taps"
         if first[0] == app and first[1] != title: return "another song"
         if min(hands, first[3]) < self.HANDS: return "the keyboard, mouse or mixer was used"
-        self.last = None
+        self.last, self.pair = None, ((first[0], first[2]), (app, t))
         return "go"
 
 class LASTINPUT(ctypes.Structure): _fields_ = [("size", w.UINT), ("t", w.DWORD)]
@@ -41,8 +41,11 @@ def idle():
 
 class Watch:
     """Follows every media app through Windows' events, so it costs nothing while nothing changes."""
-    def __init__(self, smtc, on_go, hands):
-        """smtc: the bridge's Smtc (its loop and session manager). on_go(app), hands(): s since the mixer was used."""
+    AROUND = 0.8                                              # s a page's word about a toggle may be away from Windows' one
+    def __init__(self, smtc, on_go, hands, pages=lambda app: None):
+        """smtc: the bridge's Smtc (its loop and session manager). on_go(app), hands(): s since the mixer was used.
+        pages(app): times a play/pause reached that browser's pages from outside, None if it can't tell (not a linked browser)."""
+        self.pages = pages
         self.smtc, self.on_go, self.hands, self.pairs, self.held = smtc, on_go, hands, Pairs(), []
         smtc.loop.call_soon_threadsafe(self._begin)
     def _begin(self): self._task = self.smtc.loop.create_task(self._start())          # a reference, or Python drops it
@@ -67,18 +70,33 @@ class Watch:
             status = int(s.get_playback_info().playback_status)
             if status in (PLAYING, PAUSED) and self.pairs.state.get(app) != status: self._look = self.smtc.loop.create_task(self._toggle(s, app, status, t, h))
         except Exception as e: log.debug("headphone taps, %s: %s", app, e)
+    def by_hand(self, pair):
+        """Both came from outside the page. A Twitch ad blocker pauses and plays too, which set this off (Dec 17 2026)."""
+        for app, t in pair:
+            times = self.pages(app)
+            if times is not None and not any(abs(h - t) < self.AROUND for h in times): return False
+        return True
     async def _toggle(self, s, app, status, t, h):
         try: title = (await s.try_get_media_properties_async()).title
         except Exception: title = None
         why = self.pairs.toggle(app, status, title, t, h)
-        if why == "go": self.on_go(app)
+        if why == "go":
+            pair = self.pairs.pair
+            while not (real := self.by_hand(pair)) and time.monotonic() - t < self.AROUND: await asyncio.sleep(0.05)
+            if real: self.on_go(app)
+            else: log.info("headphone taps: %s toggled twice, not counted: the page did it itself (%s)", app, title)
         elif why: log.info("headphone taps: %s toggled twice, not counted: %s", app, why)
 
 class Question:
-    """One question by taps: opens every microphone, waits for the headphones' one, cues, and ends after a pause."""
+    """One question by taps: opens every microphone, waits for the headphones' one, cues, and ends after a pause.
+    Claude only opens once a voice is heard: a video that pauses and plays by itself looks just like the taps."""
     OPEN, SILENCE, FIRST, LONGEST = 4.0, 4.0, 7.0, 120.0      # s: for the headphones to switch; pause that sends it; nothing said; cap
-    def __init__(self, cue, take):
-        """cue(): the microphone is live. take(given): as in smc_wake.Wake."""
+    BEFORE = 1.0                                              # s kept from before the voice was noticed: the first word
+    QUIET, CHECK = 150.0, 1.3                                 # as in smc_follow: rms too faint to be the user; s to listen before judging
+    def __init__(self, cue, take, nothing=lambda: None, text=None):
+        """cue(): the microphone is live. take(given): as in smc_wake.Wake. nothing(): nobody spoke, Claude was never opened.
+        text(sound): its words, None if nothing can tell."""
+        self.nothing, self.text = nothing, text
         self.cue, self.take, self.voice_t, self.hist, self.hits = cue, take, 0.0, {}, {}
         self.thread = threading.Thread(target=self._run, daemon=True, name="tap-question"); self.thread.start()
     def alive(self): return self.thread.is_alive()
@@ -89,6 +107,13 @@ class Question:
         if n != self.main: return
         k = self.hits.setdefault(n, deque(maxlen=25)); k.append(v > max(60.0, 4 * sorted(h)[len(h) // 10]))
         if sum(k) >= 5: self.voice_t = time.monotonic()
+    def user(self, x):
+        """Whether x, from the headphones' microphone, is someone talking: a bump or a rustle stands out from the silence too."""
+        level = float(np.percentile([np.sqrt(np.mean(c.astype(np.float32) ** 2)) for c in np.array_split(x, max(1, len(x) // smc_mics.CHUNK))], 90))
+        said = self.text(x) if level >= self.QUIET and self.text else None
+        why = "too faint" if level < self.QUIET else "no words" if said is not None and not smc_follow.words(said) else None
+        if why: log.info("headphone taps: a sound, but not you: %s (level %.0f)", why, level)
+        return not why
     def _run(self):
         mics = {}
         try:
@@ -108,8 +133,18 @@ class Question:
             if not tracks[self.main].alive: log.info("headphone taps: no sound came from %s", self.main); return
             for t in tracks.values(): t.mark = t.end
             self.voice_t = 0.0; self.cue()
-            end = time.monotonic() + 0.6                      # the cue has to be heard before the sound goes down
-            while time.monotonic() < end: read(); time.sleep(0.01)
+            t0 = time.monotonic()
+            seen = 0.0                                        # when a sound was noticed; it's judged CHECK s later
+            while True:
+                read(); now = time.monotonic(); seen = seen or self.voice_t
+                if seen and now - seen >= self.CHECK:         # longer than the cue, which has to be heard before Claude opens
+                    ago = int(smc_mics.RATE * (now - seen + self.BEFORE)); x = tracks[self.main]
+                    if self.user(x.buf[max(0, x.mark - x.start, len(x.buf) - ago):]): break
+                    seen = self.voice_t = 0.0; self.hits.clear()
+                elif not seen and now - t0 > self.FIRST:
+                    log.info("headphone taps: nothing was said, so Claude wasn't opened"); self.nothing(); return
+                time.sleep(0.01)
+            for t in tracks.values(): t.mark = max(t.mark, t.end - ago)
             first = {m: list(h) for m, h in self.hist.items()}
             given, mics = (mics, tracks, self.main, self.ear, {m: first.get(m, []) for m in mics}), {}
             t0 = time.monotonic()

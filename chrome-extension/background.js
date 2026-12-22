@@ -135,7 +135,7 @@ async function pageVol(tabId, v) {
   if (missing && !injected[tabId]) {                  // tab opened before the extension was installed: inject once
     injected[tabId] = true;
     try {
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["page.js"], world: "MAIN" });
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["taps.js", "page.js"], world: "MAIN" });
       await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["relay.js"] });
       delete frameCache[tabId];
       return pageVol(tabId, v);
@@ -172,6 +172,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     return true;
   }
   if (m.type === "click" && tabId != null) send({ type: "click", tab: tabId });
+  if (m.type === "hand" && tabId != null) send({ type: "hand", tab: tabId });
 });
 
 // ---------- capture fallback (Chrome only allows it after a click on the icon or the shortcut) ----------
@@ -212,7 +213,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   for (const t of await chrome.tabs.query({ discarded: false })) {
     if (!/^(https?|file):/.test(t.url || "")) continue;
     injected[t.id] = true;
-    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["page.js"], world: "MAIN" })
+    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["taps.js", "page.js"], world: "MAIN" })
       .then(() => chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["relay.js"] }))
       .then(() => { delete frameCache[t.id]; if (t.id in vols) applyTab(t.id); })
       .catch(() => {});

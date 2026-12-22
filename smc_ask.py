@@ -469,35 +469,37 @@ class AskClaude:
             time.sleep(0.02)
 
     def _record(self, keys, front):
-        """Hold the dictation shortcut until the button is let go. Returns what went wrong, or None."""
+        """Start the dictation, wait for the button to be let go, stop it. Returns what went wrong, or None.
+        The shortcut is only tapped (a short press starts it, another stops it): held down for the whole question, Ctrl
+        stayed pressed for the computer too, so scrolling zoomed and typing ran shortcuts (Dec 13 2026)."""
         d = self.desk
+        def tap():
+            try:
+                for k in keys: d.key(k, True)
+            finally:
+                for k in reversed(keys): d.key(k, False)
         for _ in range(self.TRIES):
             if self.up.is_set(): return "let go before Claude was listening"
             if not front(): continue
-            heard, t0 = False, time.time()
-            try:
-                for k in keys: d.key(k, True)
-                heard = self._until(d.mic_open, self.MIC_WAIT, True)
-                if heard:
-                    d.go_live()
-                    self._until(d.mic_live, 2.5, True)
-                    self._set("listening"); log.info("ask claude: listening")
-                    end = time.time() + self.MAX_HOLD
-                    while not self.up.wait(0.1) and time.time() < end: d.mic_open()      # keeps the peak level
-                    d.end_sound()
-                # under 0.5 s the app reads it as a tap and would keep listening
-                time.sleep(max(0.0, 0.7 - (time.time() - t0)))
-            finally:
-                for k in reversed(keys): d.key(k, False)
-            if heard: break
+            t0 = time.time(); tap()
+            if not self._until(d.mic_open, self.MIC_WAIT, True):
+                if d.mic_open() and front(): tap()                # it opened after all: don't leave it on
+                continue
+            d.go_live()
+            self._until(d.mic_live, 2.5, True)
+            self._set("listening"); log.info("ask claude: listening")
+            end = time.time() + self.MAX_HOLD
+            while not self.up.wait(0.1) and time.time() < end: d.mic_open()      # keeps the peak level
+            d.end_sound()
+            time.sleep(max(0.0, 0.7 - (time.time() - t0)))        # not so soon that the app misses the second tap
+            break
         else:
             return "Claude didn't turn the microphone on"
         self._set("sending")
         log.info("ask claude: let go after %.1f s (%s)", time.time() - t0, d.heard())
-        if not self._until(lambda: not d.mic_open(), 3.0):                # hold to record is off in the app: tap to stop
-            if not d.claude_in_front(): return "still listening, but Claude isn't in front"
-            for k in keys: d.key(k, True)
-            for k in reversed(keys): d.key(k, False)
+        if d.mic_open():
+            if not front(): return "still listening, but Claude isn't in front"
+            tap()
             self._until(lambda: not d.mic_open(), 3.0)
         d.stop_mics()
         return "the mixer disconnected" if self.cancelled else None

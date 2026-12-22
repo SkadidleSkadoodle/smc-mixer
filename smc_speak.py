@@ -5,6 +5,7 @@ import logging, os, re, threading
 log = logging.getLogger()
 ONECORE = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices"
 MAX_CHARS = 4000
+LEAD_MS = 300                                                # silence before each answer, so its first sound isn't clipped
 QUIET, AUDIBLE = 0.10, 0.30                                  # an output below QUIET is raised to AUDIBLE for the answer
 
 def open_output(ep):
@@ -83,7 +84,10 @@ class Speaker:
                 back = open_output(AudioUtilities.GetSpeakers().EndpointVolume)
                 if own_volume: open_own_sessions()
             except Exception as e: log.warning("speaking, checking the volume: %s", e)
-            v.Speak(text, 1 | 16)                                # async, not XML
+            # a fresh SpVoice opens a new output stream each answer, and the first ~0.1-0.3 s it plays can be lost while
+            # that stream starts (heard as the first letters missing, Dec 16 2026), so lead with silence the voice skips
+            esc = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            v.Speak(f'<silence msec="{LEAD_MS}"/>{esc}', 1 | 8)  # async, XML (only for the silence)
             self.talking = stop
             n = 0
             while not v.WaitUntilDone(50):

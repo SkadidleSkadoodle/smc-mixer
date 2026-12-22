@@ -22,7 +22,7 @@ at **http://127.0.0.1:47910** for remapping every control.
   [VB-CABLE](https://vb-audio.com/Cable/) it listens through every microphone and passes on the one that hears you best.
 - **"Hey Claude"** starts a question without a button. The wake words are recognized offline on your PC by a small
   Whisper model. Simple requests are done right away without Claude: music, volume, brightness, outputs, timers,
-  reminders, scenes and Spanwall wallpapers.
+  reminders, scenes and Snapmural wallpapers.
 - **Two double taps on Bluetooth headphones** start a question too, and only then is the headphones' microphone opened.
 - **Spotify by name** (optional): songs, queue, playlists and likes through Spotify's Web API with your own app's
   Client ID, set up in the Launcher's Voice tab.

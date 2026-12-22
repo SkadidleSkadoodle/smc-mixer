@@ -280,7 +280,7 @@ AU.GetSpeakers, AU.SetDefaultDevice, b.audio.rescan = _saved
 # ---- ask_claude: hold to talk, let go to send ----
 import smc_ask
 class Desk:
-    """A pretend Claude app: the mic opens while Ctrl+D is held, after `fail` presses that don't take."""
+    """A pretend Claude app: a tap of Ctrl+D starts the mic, the next one stops it, after `fail` taps that don't take."""
     def __init__(self, fail=0, sticky=False): self.log, self.front, self.mic, self.fail, self.sticky = [], True, False, fail, sticky
     def begin(self): pass
     def use_all_mics(self): return False
@@ -304,8 +304,7 @@ class Desk:
         self.log.append((code, down))
         if code != 0x44: return
         if down and self.fail: self.fail -= 1
-        elif self.sticky: self.mic = self.mic ^ down            # hold to record off: each press toggles
-        else: self.mic = down
+        elif down: self.mic = not self.mic
 def ask(desk, hold=0.5, lose_focus=False, cancel=False):
     q = smc_ask.AskClaude(desk); q.MIC_WAIT, q.BACK_WAIT = 0.3, 0.5
     q.chat = getattr(desk, "chat", None)
@@ -323,11 +322,11 @@ def ask(desk, **k):                          # the microphone switch has its own
     desk.log[:] = [x for x in desk.log if x not in ("headset mic", "mic back")]; return r
 ENTER, held = (0x0D, True), lambda d: [c for c in (0x11, 0x44) if d.log.count((c, True)) != d.log.count((c, False))]
 d = Desk(); q, lit = ask(d)
-check("ask_claude opens a new chat, listens while held, sends on release",
-      d.log == ["claude://claude.ai/new?surface=chat", (0x11, True), (0x44, True), (0x44, False), (0x11, False), ENTER, (0x0D, False)], str(d.log))
+check("ask_claude opens a new chat, listens while held, sends on release, and no key stays down meanwhile",
+      d.log == ["claude://claude.ai/new?surface=chat"] + [(0x11, True), (0x44, True), (0x44, False), (0x11, False)] * 2 + [ENTER, (0x0D, False)], str(d.log))
 check("ask_claude: light on while listening, off after", lit and q.state == "off" and not q.led())
 d = Desk(fail=1); ask(d)
-check("ask_claude tries again when the mic didn't open", ENTER in d.log and d.log.count((0x44, True)) == 2 and not held(d), str(d.log))
+check("ask_claude tries again when the mic didn't open", ENTER in d.log and d.log.count((0x44, True)) == 3 and not held(d) and not d.mic, str(d.log))
 d = Desk(fail=99); q, _ = ask(d)
 check("ask_claude sends nothing if Claude never listened", ENTER not in d.log and q.state == "failed" and not held(d), str(d.log))
 d = Desk(); ask(d, lose_focus=True)
@@ -406,7 +405,27 @@ for _w.quiet in (0.0, 2.5, 9.0): _w.end_sound()
 smc_ask.time.sleep = _sl
 check("hands-free: the silence that ended it isn't waited for twice", _naps == [4.0, 2.0, 0.5], str(_naps))
 d, _ok = free(_takeover); check("hands-free: holding the button takes over, a pause doesn't end it any more", _ok and d.log.count(ENTER) == 1 and "clear" not in d.log, str(d.log))
+import smc_commands as _sc
+_ran = []
+_b = type("B", (), {})(); _b.cfg = {"buttons": {"stop": {"action": "desktop_reset", "desktop": 1, "force_after": 2}}}; _b.desk_reset = type("R", (), {"run": lambda s, *a: _ran.append(a)})()
+_q = object.__new__(_sc.Quick); _q.b = _b
+check("order 66 is a command only as a whole sentence",
+      [_sc.parse(t) for t in ("Order 66.", "Run order sixty six", "Execute Order 66!")] == [("order66", None)] * 3
+      and not any((_sc.parse(t) or ("",))[0] == "order66" for t in ("What was order 66?", "order 66 was the worst", "order 44", "tell me about order 66")))
+check("order 66 does what the desktop_reset button does, and nothing without one", (_q._order66(None)[0], _ran) == ("order 66: closing desktop 1", [(1, 2.0, False)]), str(_ran))
+_b.cfg = {"buttons": {}}; _ran.clear(); check("order 66 without such a button closes nothing", _q._order66(None)[1] and not _ran)
 import smc_follow
+smc_follow.Loop = lambda: None               # the fake speakers below play nothing it could record
+_f = object.__new__(smc_follow.FollowUp); _np = __import__("numpy")
+def mine(mic, level, said, plays, name="Microphone (K66)"):       # said / plays: what the recognizer makes of the microphone and of the PC's sound
+    x, pc = _np.full(32000, level, _np.int16), _np.full(40000, 110 if plays else 0, _np.int16)
+    _f.text = None if said is None else lambda s: plays if s is pc else said
+    return _f.user(name, x, pc)
+check("a video's faint voice isn't a reply, yours is, also soft or with a video on",
+      [mine(0, 200, "here is another", "and here is another big rock"), mine(0, 900, "we got a little mount here", "thankfully we got a little mount here though"), mine(0, 120, "hmm", "some other words"),
+       mine(0, 400, "play some music please", "and here is another big rock"), mine(0, 400, "yes", "yes that is right"), mine(0, 170, "yes please", ""), mine(0, 200, "yes please", "and here is another", "Headset (WH-1000XM4)")]
+      == [False, False, False, True, True, True, True])
+check("rustling without words isn't a reply, and without a recognizer the level decides", [mine(0, 617, "", "rock"), mine(0, 500, None, "rock"), mine(0, 200, None, "rock")] == [False, True, False])
 def follow(voice, music=0.3, learn=True):     # 4 s of answer at 0.3, then 3 s of music on the speakers, with or without a voice
     d, r = smc_follow.Detector(["m"]), __import__("random").Random(1)
     for k in range(200 if learn else 10): o = 0.3 * r.uniform(0.3, 1); d.learn("m", 40 + 3000 * o * r.uniform(0.5, 1), o)
@@ -968,10 +987,46 @@ check("headphone taps: a flicker, the next song, or the keyboard doesn't count",
       [taps((S_, 5, "a", 10, 9), x)[1] for x in ((S_, 4, "a", 10.1, 9), (S_, 4, "b", 11, 9), (S_, 4, "a", 11, 0.1))] == ["too fast for two double taps", "another song", "the keyboard, mouse or mixer was used"])
 check("headphone taps: each tap may land in another app; one that changes both at once is one tap", (taps((C_, 4, "v", 10, 9), (S_, 5, "a", 11, 9)), taps((S_, 5, "a", 10, 9), (C_, 4, "v", 10.1, 9)), taps((S_, 5, "a", 10, 9), (C_, 4, "v", 10.1, 9), (S_, 4, "a", 12, 9))) == ([None, "go"], [None, None], [None, None, "go"]))
 check("headphone taps: the same state twice is nothing", taps((S_, 4, "a", 10, 9), (S_, 5, "a", 11, 9), (S_, 5, "a", 11.2, 9), (S_, 4, "a", 12, 9)) == [None, None, None, "go"])
+def watched(pages, real=True):
+    """Two toggles of Chrome 1.5 s apart, the last one now, through the real Watch."""
+    import asyncio, types as _ty
+    got, w = [], smc_taps.Watch.__new__(smc_taps.Watch); now = time.monotonic()
+    w.pairs, w.on_go, w.pages, w.AROUND = smc_taps.Pairs(), got.append, (lambda app: pages and pages(now)), 0.3; w.pairs.state = {"Chrome": 4}
+    async def title(): return _ty.SimpleNamespace(title="xQc")
+    async def both():
+        s = _ty.SimpleNamespace(try_get_media_properties_async=title)
+        await w._toggle(s, "Chrome", 5, now - 1.5, 9); await w._toggle(s, "Chrome", 4, now, 9)
+    asyncio.run(both()); return got
+_a1 = (watched(lambda n: []), watched(lambda n: [n]), watched(lambda n: [n - 1.45, n + 0.1]), watched(None))
+check("headphone taps: a page that pauses and plays by itself doesn't count, the headphones do", _a1 == ([], [], ["Chrome"], ["Chrome"]), str(_a1))
+_sv_c = b.link; b.link = __import__("types").SimpleNamespace(live_exes={"chrome.exe"}, hands=[(5.0, "chrome"), (6.0, "brave")])
+_a1 = (b.tap_hands("Chrome"), b.tap_hands("Spotify.exe"), b.tap_hands("Brave")); b.link = _sv_c
+check("headphone taps: only a linked browser is asked", _a1 == ([5.0], None, None), str(_a1))
 class FakeQ:
     made = []
-    def __init__(s, cue, take): FakeQ.made.append(cue)
+    def __init__(s, cue, take, nothing=None, text=None): FakeQ.made.append(cue)
     def alive(s): return False
+def tap_run(script, secs, text=None):
+    """The real question on a fake headphones' microphone; script(t) = its level at t s."""
+    class Mk:
+        def __init__(s, i, *a): s.n = 0
+        def read(s): k = int((time.perf_counter() - t0) / 0.02); o = [_np.full(320, script(j * 0.02), _np.int16) for j in range(s.n, k)]; s.n = k; return o
+        def close(s): got.append("closed")
+    got, t0 = [], time.perf_counter()
+    def take(given):
+        tr = given[1][given[2]]; got.append("open"); got.append(bool(tr.buf[tr.mark - tr.start:][:1600].max() < 100 and tr.buf[tr.mark - tr.start:].max() > 1000))
+        return (lambda: False), (lambda: True), (lambda q: None), (lambda: None)
+    sv = smc_mics.Stream, smc_mics.wave_devices
+    smc_mics.Stream, smc_mics.wave_devices = Mk, lambda out=False: {"Headset (WH-1000XM4)": 0}
+    class Q(smc_taps.Question): FIRST = 1.5
+    q = Q(lambda: got.append("cue"), take, lambda: got.append("nothing"), text); q.thread.join(secs)
+    smc_mics.Stream, smc_mics.wave_devices = sv; return got
+_a1 = tap_run(lambda t: 2, 4)
+check("headphone taps: Claude isn't opened when nobody speaks", _a1 == ["cue", "nothing", "closed"], str(_a1))
+_a1 = (tap_run(lambda t: 90 if 1.0 < t < 1.5 else 2, 6, lambda x: "you"), tap_run(lambda t: 2000 if 1.0 < t < 1.5 else 2, 6, lambda x: ""))
+check("headphone taps: a faint sound, or a bump without words, doesn't open Claude", _a1 == (["cue", "nothing", "closed"],) * 2, str(_a1))
+_a1 = tap_run(lambda t: 2000 if t > 1.0 else 2, 6, lambda x: "what time is it")
+check("headphone taps: a voice opens Claude, with its first word kept", _a1 == ["cue", "open", True], str(_a1))
 _sv_t = (smc_taps.Question, b.cfg, b.audio.devices, b.inp, b.ask_paused, b.taps_q, b.ask_end_t, b.restart_pending); smc_taps.Question, b.inp, b.ask_paused, b.ask_end_t, b.restart_pending = FakeQ, object(), None, 0, False
 def tapped2(wake, devs): FakeQ.made.clear(); b.cfg = {"wake": wake, "buttons": {"rec7": {"action": "ask_claude"}}}; b.audio.devices = dict.fromkeys(devs); b.taps_go("Spotify.exe"); return len(FakeQ.made)
 _a1 = (tapped2({"taps": True}, ["Headphones (WH-1000XM4)"]), tapped2({}, ["Headphones (WH-1000XM4)"]), tapped2({"taps": True}, ["Speakers (USB)"]))

@@ -533,6 +533,7 @@ class ChromeLink:
         self.conns = {}              # "chrome" / "brave" / ... -> {ws, exe, name, windows, got_state}
         self.windows, self.tabs = [], {}
         self.clicks = collections.deque(maxlen=64)
+        self.hands = collections.deque(maxlen=64)      # (monotonic time, browser): play/pause that came from outside the page (taps.js)
         self.generation = 0          # bumps on every (re)connect so tab volumes get re-sent
         asyncio.run_coroutine_threadsafe(self._serve(), loop)
 
@@ -622,6 +623,7 @@ class ChromeLink:
                         self._rebuild()
                     elif t == "click" and isinstance(m.get("tab"), int):
                         self.clicks.append((time.time(), f"{cid}:{m['tab']}"))
+                    elif t == "hand": self.hands.append((time.monotonic(), stem))
             except Exception as e:
                 log.info("%s link closed: %s", c["name"], e)
             finally:
@@ -1095,7 +1097,7 @@ class Bridge:
         self.hp_ok, self.hp_used, self.hp_last, self.hp_look, self.hp_normal = False, time.time(), 0.0, 0.0, {}     # see drive_hp
         self.taps_q, self.touched_t = None, 0.0
         self.cue_go, self.cue_back = None, 0.0                # see drive_cue
-        self.taps = None if self.learn else smc_taps.Watch(smtc, self.taps_go, lambda: time.time() - max(self.touched_t, smtc.ours))
+        self.taps = None if self.learn else smc_taps.Watch(smtc, self.taps_go, lambda: time.time() - max(self.touched_t, smtc.ours), self.tap_hands)
         self.speak_after = 0.0                                # headphones need a moment to leave call mode
         self.last_answer = str(saved.get("last_answer") or "")    # for the repeat_answer button
         self.follow_go = None                                 # a voice answered: start a question with these microphones
@@ -2393,6 +2395,13 @@ class Bridge:
         self.start_follow()
         return {"speaking": True, "characters": n, "output": self.current_output(ask=False)}
 
+    def words_in(self, x):
+        """What sound x says, from the "hey Claude" recognizer; None when that can't tell (off, or Windows' one)."""
+        e = self.wake and self.wake.ears
+        if not e or not getattr(e, "can", False): return None
+        try: return e.hear(x, "-")[2]
+        except Exception as e: log.info("follow-up: the recognizer didn't answer (%s)", e); return None
+
     def start_follow(self):
         """After the answer, listen for a reply and send it: with follow_up = true in [voice] or on an ask_claude button
         ("trial" = only log the verdict), and always while "hey Claude" is on ([wake] follow_secs, 0 = don't). With the sound on
@@ -2429,7 +2438,7 @@ class Bridge:
             log.info("follow-up%s: %s (loudest against the speakers: %s)", "" if live else " trial, nothing sent", f"a voice after {secs:.1f} s through {mic}" if mic else f"no voice in {secs:.0f} s", margins)
         run = self.speaker.run                                # only this answer: one it cuts off ends a moment earlier
         self.follow = smc_follow.FollowUp(lambda: run is not None and self.speaker.talking is run, verdict, secs, send if live else None,
-                                           cue if live and a.get("chirp", True) is not False else lambda kind: None, use, late)
+                                           cue if live and a.get("chirp", True) is not False else lambda kind: None, use, late, self.words_in)
         if isinstance(w.get("silence"), (int, float)): self.follow.SILENCE = max(1.0, min(15.0, float(w["silence"])))
 
     notice = False                                           # what is being said is the mixer's own message
@@ -2531,6 +2540,11 @@ class Bridge:
             return active, lambda: self.ask.state == "listening", self.ask.finish, drop
         return take
 
+    def tap_hands(self, app):
+        """When a play/pause reached app's pages from outside (the headphones), or None if app isn't a linked browser."""
+        stem = next((e.removesuffix(".exe") for e in self.link.live_exes if e.removesuffix(".exe") in app.lower()), None)
+        return None if stem is None else [t for t, s in list(self.link.hands) if s == stem]
+
     def taps_go(self, app):
         """Two double taps on the headphones ([wake] taps = true, tap_button = the ask button it copies, default rec7)."""
         w = self.cfg.get("wake") or {}
@@ -2554,7 +2568,13 @@ class Bridge:
                 if self.hp_call(): a["late_chirp"] = True     # needs the normal volume first (bridge thread)
                 else: smc_chirp.play("start")
             self.early_go = a
-        self.taps_q = q = smc_taps.Question(cue, self.free_take(name, a, "headphone taps"))
+        ask = self.free_take(name, a, "headphone taps")
+        def take(given): self.hp_last = time.time(); return ask(given)                 # still in call mode after the wait for a voice
+        def nothing():
+            self.hp_last = time.time()
+            try: self.api.call(self.end_early)                # the sound comes back (bridge thread)
+            except Exception as e: log.warning("headphone taps, putting the sound back: %s", e)
+        self.taps_q = q = smc_taps.Question(cue, take, nothing, self.words_in)
         if isinstance(w.get("silence"), (int, float)): q.SILENCE = max(1.0, min(15.0, float(w["silence"])))
 
     def wake_playing(self):

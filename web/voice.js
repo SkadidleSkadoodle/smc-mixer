@@ -67,7 +67,7 @@ function renderScenes() {
       <button type="button" class="btn" data-run="${esc(k)}">Try it</button><button type="button" class="btn" data-del="${esc(k)}">Remove</button></div>
     <div class="vgrid">${text(k, "brightness", "Screen brightness %", "50, or 100, 80, 90", ' inputmode="numeric" title="One number for every screen, or one per screen in your monitor order"')}${text(k, "volume", "Volume %", "leave as is", ' inputmode="numeric"')}${pick(k, "output", "Play through", [["", "Leave as is"], ...outs.map(o => [o, o])])}
     ${pick(k, "music", "Spotify", [["", "Leave as is"], ["play", "Play"], ["pause", "Pause"]])}${text(k, "song", "Start in Spotify", "artist, song or playlist")}${text(k, "music_volume", "Spotify volume %", "leave as is", ' inputmode="numeric"')}
-    ${text(k, "wallpaper", "Wallpaper", "from Spanwall", ' list="vWalls"')}${text(k, "say", "Then say", "nothing")}</div></div>`).join("") : `<p class="hint">No scenes yet. Set up your screens and sound the way you like them, then add a scene from that.</p>`);
+    ${text(k, "wallpaper", "Wallpaper", "from Snapmural", ' list="vWalls"')}${text(k, "say", "Then say", "nothing")}</div></div>`).join("") : `<p class="hint">No scenes yet. Set up your screens and sound the way you like them, then add a scene from that.</p>`);
 }
 const num = s => { const n = Number(s); return s.trim() !== "" && Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : null; };
 $("vScenes").addEventListener("change", e => {
