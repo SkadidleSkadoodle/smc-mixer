@@ -35,7 +35,7 @@ at **http://127.0.0.1:47910** for remapping every control.
 
 ## Install
 ```
-git clone https://github.com/martingomezmejia-ctrl/smc-mixer
+git clone https://github.com/SkadidleSkadoodle/smc-mixer
 cd smc-mixer
 py -3.12 -m pip install -r requirements.txt
 start_bridge.cmd
